@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { categoriesAPI , invalidateCache } from '../services/apiClient';
+import { categoriesAPI } from '../services/apiClient';
 import StudentSidebar from '../components/StudentSidebar';
 import CounsellingModal from '../components/CounsellingModal';
 
@@ -65,14 +65,7 @@ const ExploreCourses: React.FC = () => {
       }
     };
     load();
-  
-    // Auto-refresh when tab regains focus
-    const handleFocus = () => { invalidateCache('categories'); invalidateCache('tests'); invalidateCache('test-series'); };
-    const handleVis = () => { if (document.visibilityState === 'visible') { invalidateCache('categories'); invalidateCache('tests'); invalidateCache('test-series'); } };
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVis);
-    return () => { window.removeEventListener('focus', handleFocus); document.removeEventListener('visibilitychange', handleVis); };
-    }, []);
+  }, []);
 
   const filteredCategories = categories.filter(cat =>
     (cat.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||

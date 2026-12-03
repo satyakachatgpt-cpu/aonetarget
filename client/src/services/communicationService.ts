@@ -41,10 +41,26 @@ export const messagesAPI = {
   }
 };
 
+const clearNewsSessionCache = () => {
+  try {
+    sessionStorage.removeItem('home_news_cache');
+    sessionStorage.removeItem('all_news_cache');
+  } catch {}
+};
+
 // Blog API
 export const blogAPI = {
   getAll: async () => {
     return cachedFetch(`${API_BASE_URL}/blog`, 60000);
+  },
+  getSummary: async (limit?: number, publishedOnly = false) => {
+    const params = new URLSearchParams({ summary: '1' });
+    if (limit) params.set('limit', String(limit));
+    if (publishedOnly) params.set('published', '1');
+    return cachedFetch(`${API_BASE_URL}/blog?${params.toString()}`, 60000);
+  },
+  getById: async (id: string) => {
+    return cachedFetch(`${API_BASE_URL}/blog/${encodeURIComponent(id)}`, 60000);
   },
   create: async (data: any) => {
     const response = await fetch(`${API_BASE_URL}/blog`, {
@@ -57,6 +73,7 @@ export const blogAPI = {
     });
     if (!response.ok) throw new Error('Failed to create blog post');
     invalidateCache('blog');
+    clearNewsSessionCache();
     return response.json();
   },
   update: async (id: string, data: any) => {
@@ -70,6 +87,7 @@ export const blogAPI = {
     });
     if (!response.ok) throw new Error('Failed to update blog post');
     invalidateCache('blog');
+    clearNewsSessionCache();
     return response.json();
   },
   delete: async (id: string) => {
@@ -79,6 +97,7 @@ export const blogAPI = {
     });
     if (!response.ok) throw new Error('Failed to delete blog post');
     invalidateCache('blog');
+    clearNewsSessionCache();
     return response.json();
   }
 };
@@ -87,6 +106,12 @@ export const blogAPI = {
 export const newsAPI = {
   getAll: async () => {
     return cachedFetch(`${API_BASE_URL}/news`, 60000);
+  },
+  getSummary: async (limit?: number, publishedOnly = false) => {
+    const params = new URLSearchParams({ summary: '1' });
+    if (limit) params.set('limit', String(limit));
+    if (publishedOnly) params.set('published', '1');
+    return cachedFetch(`${API_BASE_URL}/news?${params.toString()}`, 60000);
   },
   create: async (data: any) => {
     const response = await fetch(`${API_BASE_URL}/news`, {
@@ -99,6 +124,8 @@ export const newsAPI = {
     });
     if (!response.ok) throw new Error('Failed to create news');
     invalidateCache('news');
+    invalidateCache('blog/');
+    clearNewsSessionCache();
     return response.json();
   },
   update: async (id: string, data: any) => {
@@ -112,6 +139,8 @@ export const newsAPI = {
     });
     if (!response.ok) throw new Error('Failed to update news');
     invalidateCache('news');
+    invalidateCache('blog/');
+    clearNewsSessionCache();
     return response.json();
   },
   delete: async (id: string) => {
@@ -121,6 +150,8 @@ export const newsAPI = {
     });
     if (!response.ok) throw new Error('Failed to delete news');
     invalidateCache('news');
+    invalidateCache('blog/');
+    clearNewsSessionCache();
     return response.json();
   }
 };

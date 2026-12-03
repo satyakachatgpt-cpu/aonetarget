@@ -221,6 +221,9 @@ export const getCourses = async (req, res) => {
 export const createCourse = async (req, res) => {
   try {
     clearCachePattern('courses');
+    clearCachePattern('course_tests:');
+    clearCachePattern('course_videos:');
+    clearCachePattern('test_base:');
     const courseData = req.body;
     if (courseData.settings && typeof courseData.settings.sortingOrder === 'string') {
       courseData.settings.sortingOrder = parseFloat(courseData.settings.sortingOrder) || 9999;
@@ -244,6 +247,9 @@ export const createCourse = async (req, res) => {
 export const bulkUpdateCourses = async (req, res) => {
   try {
     clearCachePattern('courses');
+    clearCachePattern('course_tests:');
+    clearCachePattern('course_videos:');
+    clearCachePattern('test_base:');
     const { updates } = req.body;
     if (!Array.isArray(updates)) return res.status(400).json({ error: 'Updates must be an array' });
 
@@ -312,6 +318,9 @@ export const getCourseById = async (req, res) => {
 export const updateCourse = async (req, res) => {
   try {
     clearCachePattern('courses');
+    clearCachePattern('course_tests:');
+    clearCachePattern('course_videos:');
+    clearCachePattern('test_base:');
     const { _id, ...updateData } = req.body;
     const id = req.params.id;
 
@@ -371,6 +380,9 @@ export const updateCourse = async (req, res) => {
 export const deleteCourse = async (req, res) => {
   try {
     clearCachePattern('courses');
+    clearCachePattern('course_tests:');
+    clearCachePattern('course_videos:');
+    clearCachePattern('test_base:');
     const { id } = req.params;
     let filter = { id: id };
     if (ObjectId.isValid(id)) filter = { _id: new ObjectId(id) };
@@ -423,6 +435,10 @@ export const deleteCourse = async (req, res) => {
  */
 export const getStudentCourseTests = async (req, res) => {
   try {
+    const cacheKey = `course_tests:${req.params.id}`;
+    const cached = getCache(cacheKey);
+    if (cached) return res.json(cached);
+
     const course = await findCourse(req.params.id);
     if (!course) return res.json([]);
 
@@ -461,6 +477,7 @@ export const getStudentCourseTests = async (req, res) => {
       isExpired: isTestExpired(t)
     }));
 
+    setCache(cacheKey, testsWithExpiry, 30);
     res.json(testsWithExpiry);
   } catch (error) {
     console.error('Error fetching course tests:', error);

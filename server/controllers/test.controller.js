@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx';
 import { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel } from 'docx';
 import { findCourse, getRelatedCourseIds, buildStudentPurchaseQuery } from '../services/course.service.js';
 import { isPurchaseExpired, isTestExpired } from '../utils/helpers.js';
+import { getCache, setCache, clearCachePattern } from '../utils/memoryCache.js';
 
 /**
  * MCQ Framework - Test Management Controller
@@ -52,6 +53,11 @@ export const reorderTests = async (req, res) => {
       });
     }
 
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({
       success: true,
       message: 'Tests reordered successfully',
@@ -143,6 +149,11 @@ export const reorderSeriesTests = async (req, res) => {
       });
     }
 
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({
       success: true,
       message: 'Inner tests reordered successfully',
@@ -159,6 +170,18 @@ export const reorderSeriesTests = async (req, res) => {
 export const getAllTests = async (req, res, next) => {
   try {
     const startTimeMetric = Date.now();
+    const cacheKey = `tests_list:${req.originalUrl || req.url}`;
+    const cached = getCache(cacheKey);
+    if (cached) {
+      if (cached.meta) {
+        res.setHeader('X-Total-Count', cached.meta.totalTests);
+        res.setHeader('X-Page', cached.meta.pageNum);
+        res.setHeader('X-Limit', cached.meta.limitNum);
+        res.setHeader('Access-Control-Expose-Headers', 'X-Total-Count, X-Page, X-Limit');
+      }
+      return res.json(cached.data);
+    }
+
     const courseId = req.query.courseId ? String(req.query.courseId) : undefined;
     const seriesId = req.query.seriesId ? String(req.query.seriesId) : undefined;
     const testType = req.query.testType ? String(req.query.testType) : undefined;
@@ -188,12 +211,15 @@ export const getAllTests = async (req, res, next) => {
     const searchId = seriesId || courseId;
     if (searchId) {
       // Find all variants of this ID (custom id, ObjectId string, slug, name matches)
-      const variants = await getRelatedCourseIds(await findCourse(searchId), searchId);
+      const courseDoc = await findCourse(searchId);
+      const variants = await getRelatedCourseIds(courseDoc, searchId);
       
       const idConditions = [
         { testSeriesId: { $in: variants } },
         { seriesId: { $in: variants } },
         { courseId: { $in: variants } },
+        { courseIds: { $in: variants } },
+        { testSeries: { $in: variants } },
         { course: { $in: variants } },
         // Direct string match fallback (useful if searchId is a name/title)
         { testSeriesId: searchId },
@@ -210,7 +236,34 @@ export const getAllTests = async (req, res, next) => {
         idConditions.push({ testSeriesId: { $in: objectIdVariants } });
         idConditions.push({ seriesId: { $in: objectIdVariants } });
         idConditions.push({ courseId: { $in: objectIdVariants } });
+        idConditions.push({ courseIds: { $in: objectIdVariants } });
+        idConditions.push({ testSeries: { $in: objectIdVariants } });
         idConditions.push({ course: { $in: objectIdVariants } });
+      }
+
+      // Include tests explicitly listed on the series document (series.testIds / series.tests)
+      if (courseDoc) {
+        const explicitIds = new Set();
+        if (Array.isArray(courseDoc.testIds)) {
+          courseDoc.testIds.forEach(tid => tid && explicitIds.add(String(tid)));
+        }
+        if (Array.isArray(courseDoc.tests)) {
+          courseDoc.tests.forEach(st => {
+            const tid = typeof st === 'string' ? st : (st?.id || st?._id);
+            if (tid) explicitIds.add(String(tid));
+          });
+        }
+        if (explicitIds.size > 0) {
+          const explicitList = Array.from(explicitIds);
+          const explicitObjIds = explicitList
+            .filter(v => mongoose.Types.ObjectId.isValid(v))
+            .map(v => new mongoose.Types.ObjectId(v));
+          idConditions.push({ id: { $in: explicitList } });
+          idConditions.push({ _id: { $in: explicitList } });
+          if (explicitObjIds.length > 0) {
+            idConditions.push({ _id: { $in: explicitObjIds } });
+          }
+        }
       }
 
       // If we are specifically filtering by series, exclude the series container record itself
@@ -260,21 +313,43 @@ export const getAllTests = async (req, res, next) => {
 
     const pageNum = parseInt(req.query.page);
     const limitNum = parseInt(req.query.limit);
+    const isPaginated = !isNaN(pageNum) && !isNaN(limitNum) && limitNum > 0;
+    let paginationMeta = null;
 
-    let testsQuery = db.collection('tests').find(matchStage).sort({ sortBy: -1, createdAt: -1, _id: -1 });
+    const pipeline = [];
+    if (Object.keys(matchStage).length > 0) {
+      pipeline.push({ $match: matchStage });
+    }
+    pipeline.push({ $sort: { sortBy: -1, createdAt: -1, _id: -1 } });
 
-    if (!isNaN(pageNum) && !isNaN(limitNum) && limitNum > 0) {
+    if (isPaginated) {
       const totalTests = await db.collection('tests').countDocuments(matchStage);
       const skip = (pageNum - 1) * limitNum;
-      testsQuery = testsQuery.skip(skip).limit(limitNum);
-      
+      if (skip > 0) pipeline.push({ $skip: skip });
+      pipeline.push({ $limit: limitNum });
+
+      paginationMeta = { totalTests, pageNum, limitNum };
       res.setHeader('X-Total-Count', totalTests);
       res.setHeader('X-Page', pageNum);
       res.setHeader('X-Limit', limitNum);
       res.setHeader('Access-Control-Expose-Headers', 'X-Total-Count, X-Page, X-Limit');
     }
 
-    const tests = await testsQuery.toArray();
+    // Project out heavy description, terms, and embedded questions array bodies (preserve count)
+    pipeline.push({
+      $addFields: {
+        questions: {
+          $cond: {
+            if: { $isArray: '$questions' },
+            then: { $size: '$questions' },
+            else: { $ifNull: ['$questions', 0] }
+          }
+        }
+      }
+    });
+    pipeline.push({ $project: { description: 0, terms: 0 } });
+
+    const tests = await db.collection('tests').aggregate(pipeline).toArray();
 
     // Batch fetch questions count (N+1 Fix)
     const testIdsForCount = [];
@@ -324,10 +399,12 @@ export const getAllTests = async (req, res, next) => {
           if (countMap[k]) qCount += countMap[k];
         });
 
+        const resolvedCount = qCount || (Array.isArray(test.questions) ? test.questions.length : Number(test.questions)) || Number(test.totalQuestions) || Number(test.questionsCount) || Number(test.questionCount) || 0;
+
         return {
           ...test,
           id: testId || testObjectId,
-          questions: qCount || (Array.isArray(test.questions) ? test.questions.length : (test.questions || 0)),
+          questions: resolvedCount,
           isExpired: isTestExpired(test)
         };
       });
@@ -344,6 +421,7 @@ export const getAllTests = async (req, res, next) => {
       return dateB - dateA;
     });
 
+    setCache(cacheKey, { data: testsWithCounts, meta: paginationMeta }, 30);
     console.log(`[PERF] Admin /api/tests loaded with counts in ${Date.now() - startTimeMetric}ms`);
     res.json(testsWithCounts);
   } catch (error) {
@@ -355,21 +433,51 @@ export const getAllTests = async (req, res, next) => {
 export const getTestById = async (req, res) => {
   try {
     const id = req.params.id;
-    const orConditions = [
-      { id: id },
-      { id: !isNaN(id) ? Number(id) : null },
-      { _id: id }
-    ].filter(v => v.id !== null && v.id !== undefined || v._id !== null && v._id !== undefined);
+    const isAdmin = req.admin || req.user?.isAdmin || req.user?.role === 'admin';
+    const baseCacheKey = `test_base:${id}`;
+    let cachedBase = getCache(baseCacheKey);
 
-    if (ObjectId.isValid(id)) {
-      orConditions.push({ _id: new ObjectId(id) });
+    if (!cachedBase) {
+      const orConditions = [
+        { id: id },
+        { id: !isNaN(id) ? Number(id) : null },
+        { _id: id }
+      ].filter(v => v.id !== null && v.id !== undefined || v._id !== null && v._id !== undefined);
+
+      if (ObjectId.isValid(id)) {
+        orConditions.push({ _id: new ObjectId(id) });
+      }
+
+      const foundTest = await db.collection('tests').findOne({ $or: orConditions });
+      let parentSeries = null;
+      let parentCourse = null;
+
+      if (foundTest) {
+        const seriesId = foundTest.courseId || foundTest.testSeriesId || foundTest.seriesId || foundTest.batchId || (Array.isArray(foundTest.courseIds) ? foundTest.courseIds[0] : null);
+        if (seriesId) {
+          parentSeries = await findCourse(seriesId);
+          try {
+            parentCourse = await db.collection('courses').findOne({
+              $or: [
+                { id: String(seriesId) },
+                { _id: ObjectId.isValid(seriesId) ? new ObjectId(seriesId) : null },
+                { "content.testSeries": String(seriesId) },
+                { "content.tests": String(seriesId) }
+              ].filter(v => v.id || v._id || v["content.testSeries"] || v["content.tests"])
+            });
+          } catch (e) { /* ignore */ }
+        }
+        cachedBase = { test: foundTest, parentSeries, parentCourse };
+        setCache(baseCacheKey, cachedBase, 60);
+      }
     }
 
-    let test = await db.collection('tests').findOne({ $or: orConditions });
+    let test = cachedBase?.test || null;
+    const parentSeries = cachedBase?.parentSeries || null;
+    const parentCourse = cachedBase?.parentCourse || null;
 
     if (test) {
       // Security Check: Enrollment & Expiry Validation for Students
-      const isAdmin = req.admin || req.user?.isAdmin || req.user?.role === 'admin';
       const seriesId = test.courseId || test.testSeriesId || test.seriesId || test.batchId || (Array.isArray(test.courseIds) ? test.courseIds[0] : null);
       
       // 1. RESOLVE FREE STATUS IMMEDIATELY (robust string & boolean check)
@@ -380,32 +488,13 @@ export const getTestById = async (req, res) => {
         test.free === 'true' || 
         (test.price !== undefined && test.price !== null && test.price !== '' && Number(test.price) === 0);
 
-      let isSeriesFree = false;
-      let parentSeries = null;
-      let parentCourse = null;
-
-      if (seriesId) {
-        parentSeries = await findCourse(seriesId);
-        isSeriesFree = parentSeries && (
-          parentSeries.isFree === true ||
-          parentSeries.isFree === 'true' ||
-          parentSeries.free === true ||
-          parentSeries.free === 'true' ||
-          (parentSeries.price !== undefined && parentSeries.price !== null && parentSeries.price !== '' && Number(parentSeries.price) === 0)
-        );
-
-        // Also check if there is an overarching Course containing this test or series
-        try {
-          parentCourse = await db.collection('courses').findOne({
-            $or: [
-              { id: String(seriesId) },
-              { _id: ObjectId.isValid(seriesId) ? new ObjectId(seriesId) : null },
-              { "content.testSeries": String(seriesId) },
-              { "content.tests": String(seriesId) }
-            ].filter(v => v.id || v._id || v["content.testSeries"] || v["content.tests"])
-          });
-        } catch (e) { /* ignore */ }
-      }
+      const isSeriesFree = parentSeries && (
+        parentSeries.isFree === true ||
+        parentSeries.isFree === 'true' ||
+        parentSeries.free === true ||
+        parentSeries.free === 'true' ||
+        (parentSeries.price !== undefined && parentSeries.price !== null && parentSeries.price !== '' && Number(parentSeries.price) === 0)
+      );
 
       const linkedCourseId = parentCourse?.id || parentCourse?._id?.toString() || parentSeries?.id || parentSeries?._id?.toString() || seriesId;
       const linkedCourseTitle = parentCourse?.title || parentCourse?.name || parentSeries?.title || parentSeries?.name || test.seriesName || test.courseName || 'Target Course';
@@ -542,100 +631,86 @@ export const getTestById = async (req, res) => {
     }
 
     const testIdStr = test.id ? String(test.id) : test._id?.toString();
-    const questionFilter = {
-      $or: [
-        { testId: id },
-        { testId: testIdStr },
-        { testId: String(id) },
-        { testId: "test_" + id },
-        { testId: "test_" + testIdStr }
-      ]
-    };
+    const qCacheKey = `test_questions:${testIdStr || id}:${isAdmin ? 'admin' : 'student'}`;
+    let safeQuestions = getCache(qCacheKey);
 
-    if (!isNaN(id)) questionFilter.$or.push({ testId: Number(id) });
-    if (testIdStr && !isNaN(testIdStr)) questionFilter.$or.push({ testId: Number(testIdStr) });
-    if (ObjectId.isValid(id)) questionFilter.$or.push({ testId: new ObjectId(id) });
-    if (test._id && ObjectId.isValid(test._id.toString())) {
-      questionFilter.$or.push({ testId: new ObjectId(test._id.toString()) });
-    }
+    if (!safeQuestions) {
+      const questionFilter = {
+        $or: [
+          { testId: id },
+          { testId: testIdStr },
+          { testId: String(id) },
+          { testId: "test_" + id },
+          { testId: "test_" + testIdStr }
+        ]
+      };
 
-
-
-    const separateQuestions = await db.collection('questions').find(questionFilter).sort({ orderIndex: 1, id: 1 }).toArray();
-    const embeddedQuestions = Array.isArray(test.questions) ? test.questions : [];
-    
-    console.log(`[getTestById] Found ${separateQuestions.length} separate questions and ${embeddedQuestions.length} embedded questions`);
-    
-    const questions = separateQuestions.length > 0 ? separateQuestions : embeddedQuestions;
-    
-    // AUTO-ASSIGN sectionId based on test sections + maxQuestions
-    const testSections = Array.isArray(test.sections) ? test.sections : [];
-    const hasValidSections = testSections.some(s => 
-      s.maxQuestions && parseInt(s.maxQuestions) > 0
-    );
-
-    if (hasValidSections && questions.some(q => !q.sectionId)) {
-      console.log('[SECTION-DEBUG] test.sections:', JSON.stringify(test.sections));
-      console.log('[SECTION-DEBUG] total questions:', questions.length);
-      console.log('[SECTION-DEBUG] hasValidSections:', hasValidSections);
-      console.log('[SECTION-DEBUG] first question sectionId before:', questions[0]?.sectionId);
-
-      let pointer = 0;
-      for (const sec of testSections) {
-        const count = parseInt(sec.maxQuestions) || 0;
-        if (count <= 0) continue;
-        for (let i = pointer; i < pointer + count && i < questions.length; i++) {
-          if (!questions[i].sectionId) {
-            questions[i] = { 
-              ...questions[i], 
-              sectionId: sec.id?.toString() 
-            };
-          }
-        }
-        pointer += count;
+      if (!isNaN(id)) questionFilter.$or.push({ testId: Number(id) });
+      if (testIdStr && !isNaN(testIdStr)) questionFilter.$or.push({ testId: Number(testIdStr) });
+      if (ObjectId.isValid(id)) questionFilter.$or.push({ testId: new ObjectId(id) });
+      if (test._id && ObjectId.isValid(test._id.toString())) {
+        questionFilter.$or.push({ testId: new ObjectId(test._id.toString()) });
       }
 
-      console.log('[SECTION-DEBUG] first question sectionId after:', questions[0]?.sectionId);
-      console.log('[SECTION-DEBUG] section counts:', 
-        test.sections?.map(sec => ({
-          name: sec.section || sec.partTitle,
-          id: sec.id,
-          maxQ: sec.maxQuestions,
-          assigned: questions.filter(q => 
-            String(q.sectionId) === String(sec.id)
-          ).length
-        }))
+      const separateQuestions = await db.collection('questions').find(questionFilter).sort({ orderIndex: 1, id: 1 }).toArray();
+      const embeddedQuestions = Array.isArray(test.questions) ? test.questions : [];
+      
+      console.log(`[getTestById] Found ${separateQuestions.length} separate questions and ${embeddedQuestions.length} embedded questions`);
+      
+      const questions = separateQuestions.length > 0 ? separateQuestions : embeddedQuestions;
+      
+      // AUTO-ASSIGN sectionId based on test sections + maxQuestions
+      const testSections = Array.isArray(test.sections) ? test.sections : [];
+      const hasValidSections = testSections.some(s => 
+        s.maxQuestions && parseInt(s.maxQuestions) > 0
       );
+
+      if (hasValidSections && questions.some(q => !q.sectionId)) {
+        let pointer = 0;
+        for (const sec of testSections) {
+          const count = parseInt(sec.maxQuestions) || 0;
+          if (count <= 0) continue;
+          for (let i = pointer; i < pointer + count && i < questions.length; i++) {
+            if (!questions[i].sectionId) {
+              questions[i] = { 
+                ...questions[i], 
+                sectionId: sec.id?.toString() 
+              };
+            }
+          }
+          pointer += count;
+        }
+      }
+      
+      // Strip sensitive fields for students to prevent cheating via DevTools
+      safeQuestions = isAdmin ? questions : questions.map(q => {
+        // Strip top-level sensitive fields
+        const { 
+          correctAnswer, correct_answer, explanation, answer, solution, 
+          fullSolution, questionSolution, detailed_solution, ...safeQ 
+        } = q;
+        
+        // Strip isCorrect/correct from displayOptions array
+        if (Array.isArray(safeQ.displayOptions)) {
+          safeQ.displayOptions = safeQ.displayOptions.map(opt => {
+            const { isCorrect, correct, is_correct, ...safeOpt } = opt;
+            return safeOpt;
+          });
+        }
+        
+        // Strip isCorrect/correct from options array
+        if (Array.isArray(safeQ.options)) {
+          safeQ.options = safeQ.options.map(opt => {
+            const { isCorrect, correct, is_correct, ...safeOpt } = opt;
+            return safeOpt;
+          });
+        }
+
+        return safeQ;
+      });
+
+      setCache(qCacheKey, safeQuestions, 60);
     }
-    
-    // Strip sensitive fields for students to prevent cheating via DevTools
-    const isAdmin = req.admin || req.user?.isAdmin || req.user?.role === 'admin';
-    const safeQuestions = isAdmin ? questions : questions.map(q => {
-      // Strip top-level sensitive fields
-      const { 
-        correctAnswer, correct_answer, explanation, answer, solution, 
-        fullSolution, questionSolution, detailed_solution, ...safeQ 
-      } = q;
-      
-      // Strip isCorrect/correct from displayOptions array
-      if (Array.isArray(safeQ.displayOptions)) {
-        safeQ.displayOptions = safeQ.displayOptions.map(opt => {
-          const { isCorrect, correct, is_correct, ...safeOpt } = opt;
-          return safeOpt;
-        });
-      }
-      
-      // Strip isCorrect/correct from options array
-      if (Array.isArray(safeQ.options)) {
-        safeQ.options = safeQ.options.map(opt => {
-          const { isCorrect, correct, is_correct, ...safeOpt } = opt;
-          return safeOpt;
-        });
-      }
-
-      return safeQ;
-    });
-
 
     res.json({ ...test, questions: safeQuestions, isExpired: isTestExpired(test) });
   } catch (error) {
@@ -649,6 +724,11 @@ export const createTest = async (req, res, next) => {
   try {
     console.log('POST /api/tests - Received test data:', req.body);
     const result = await db.collection('tests').insertOne(req.body);
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     console.log('Test created successfully with ID:', result.insertedId);
     res.status(201).json({ _id: result.insertedId, ...req.body });
   } catch (error) {
@@ -683,6 +763,11 @@ export const updateTest = async (req, res) => {
       ).catch(() => {});
     }
     
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, message: result.upsertedCount > 0 ? 'Test created' : 'Test updated' });
   } catch (error) {
     console.error('Error updating test:', error);
@@ -705,6 +790,11 @@ export const deleteTest = async (req, res) => {
     const result = await db.collection('tests').deleteOne(query);
     
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Test not found' });
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, message: 'Test deleted' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete test' });
@@ -748,6 +838,11 @@ export const duplicateTest = async (req, res) => {
       await db.collection('questions').insertMany(newQuestions);
     }
 
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.status(201).json({ _id: result.insertedId, ...duplicateData });
   } catch (error) {
     console.error('Duplicate error:', error);
@@ -759,6 +854,11 @@ export const duplicateTest = async (req, res) => {
 export const deleteAllTests = async (req, res) => {
   try {
     const result = await db.collection('tests').deleteMany({});
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, message: `Deleted ${result.deletedCount} tests` });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete all tests' });
@@ -771,6 +871,11 @@ export const bulkCreateTests = async (req, res) => {
     const { tests } = req.body;
     if (!Array.isArray(tests) || tests.length === 0) return res.status(400).json({ error: 'No tests provided' });
     const result = await db.collection('tests').insertMany(tests);
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.status(201).json({ success: true, inserted: result.insertedCount });
   } catch (error) {
     res.status(500).json({ error: 'Failed to bulk create tests' });
@@ -785,6 +890,11 @@ export const updateAllTests = async (req, res) => {
       const { id, _id, ...data } = update;
       if (id) await db.collection('tests').updateOne({ id }, { $set: data });
     }
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, message: 'Tests updated' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to update tests' });
@@ -895,6 +1005,11 @@ export const bulkExcelImport = async (req, res) => {
     if (test) {
       await db.collection('tests').updateOne({ _id: test._id }, { $set: { questions: allQuestions } });
     }
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, added: newQuestions.length, total: allQuestions.length });
   } catch (error) {
     res.status(500).json({ error: 'Failed to process Excel file: ' + error.message });
@@ -949,6 +1064,11 @@ export const bulkQuestionsImport = async (req, res) => {
       { _id: test._id },
       { $set: { questions: allQuestions } }
     );
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, added: newQuestions.length, total: allQuestions.length });
   } catch (error) {
     console.error('Error bulk uploading questions:', error);
@@ -1049,6 +1169,11 @@ export const publishTest = async (req, res) => {
     );
 
     console.log(`[Publish] matched=${result.matchedCount}, upserted=${result.upsertedCount}, modified=${result.modifiedCount}`);
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, published: formatted });
   } catch (error) {
     console.log(`[Publish] ERROR: ${error.message}`);
@@ -1249,6 +1374,11 @@ export const addTestToCourse = async (req, res) => {
       }
     }
 
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.status(201).json({ _id: result.insertedId, ...testData });
   } catch (error) {
     console.error('Error adding test to course:', error);
@@ -1279,6 +1409,11 @@ export const updateCourseTest = async (req, res) => {
       { $set: { ...updateData, updatedAt: new Date().toISOString() } }
     );
     if (result.matchedCount === 0) return res.status(404).json({ error: 'Test not found' });
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, message: 'Test updated' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to update test' });
@@ -1312,6 +1447,11 @@ export const deleteCourseTest = async (req, res) => {
 
     const result = await db.collection('tests').deleteOne(query);
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Test not found' });
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_series:');
+    clearCachePattern('test_base:');
+    clearCachePattern('test_questions:');
+    clearCachePattern('tests_list:');
     res.json({ success: true, message: 'Test deleted' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete test' });

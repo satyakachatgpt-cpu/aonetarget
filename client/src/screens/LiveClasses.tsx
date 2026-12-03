@@ -155,18 +155,16 @@ const LiveClasses: React.FC = () => {
 
       window.addEventListener('app:content-updated', handleUpdate);
       window.addEventListener('app:live-status-changed', handleUpdate);
-      window.addEventListener('focus', handleUpdate);
 
       const poll = setInterval(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
           fetchAllLiveClasses();
         }
-      }, 6000);
+      }, 30000);
 
       return () => {
         window.removeEventListener('app:content-updated', handleUpdate);
         window.removeEventListener('app:live-status-changed', handleUpdate);
-        window.removeEventListener('focus', handleUpdate);
         clearInterval(poll);
       };
     }

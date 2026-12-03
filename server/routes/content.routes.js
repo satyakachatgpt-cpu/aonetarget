@@ -21,6 +21,7 @@ import {
   deleteInstruction,
   reorderInstructions,
   getBlogPosts,
+  getBlogPostById,
   createBlogPost,
   updateBlogPost,
   deleteBlogPost,
@@ -93,6 +94,7 @@ router.patch('/instructions/reorder', adminMiddleware, reorderInstructions);
 
 // Blog
 router.get('/blog', getBlogPosts);
+router.get('/blog/:id', getBlogPostById);
 router.post('/blog', adminMiddleware, createBlogPost);
 router.put('/blog/:id', adminMiddleware, updateBlogPost);
 router.delete('/blog/:id', adminMiddleware, deleteBlogPost);

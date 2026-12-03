@@ -84,7 +84,7 @@ const AdminLogin: React.FC<Props> = ({ setAuth }) => {
 
           <div className="relative z-10 flex flex-col items-center">
             <div className="w-20 h-20 bg-white p-3 rounded-2xl shadow-xl mb-6">
-              <img src="https://picsum.photos/80/80" alt="Institute Logo" className="rounded-lg w-full h-full object-cover" />
+              <img src="/attach-assist/alonelogo_1770810181717.jpg" alt="Institute Logo" className="rounded-lg w-full h-full object-contain" />
             </div>
             <h1 className="text-2xl font-black tracking-tight leading-tight uppercase">
               Admin Portal

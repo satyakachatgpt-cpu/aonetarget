@@ -1,6 +1,7 @@
 import { db } from '../config/db.js';
 import mongoose from 'mongoose';
 import { findCourse, getCourseIdVariants } from '../services/course.service.js';
+import { getCache, setCache, clearCachePattern } from '../utils/memoryCache.js';
 const { ObjectId } = mongoose.Types;
 
 /**
@@ -11,6 +12,12 @@ const { ObjectId } = mongoose.Types;
 export const getAllTestSeries = async (req, res) => {
   try {
     const { studentId, categoryId, branch } = req.query;
+    const publicCacheKey = !studentId ? `test_series:public:${categoryId || 'all'}:${branch || 'all'}` : null;
+    if (publicCacheKey) {
+      const cached = getCache(publicCacheKey);
+      if (cached) return res.json(cached);
+    }
+
     const seriesFromCollection = await db.collection('testSeries').find({}).toArray();
     const seriesFromTests = await db.collection('tests').find({ isSeries: true }).toArray();
 
@@ -148,15 +155,20 @@ export const getAllTestSeries = async (req, res) => {
         
         series.totalTests = testSet.size;
 
-        // Determine enrollment
+        // Determine enrollment (check BOTH series.id and series._id)
         if (studentId) {
+            const seriesIds = [series.id, series._id].filter(Boolean).map(String);
             const purchasedIds = (studentPurchases || []).flatMap(p => [String(p.courseId), p.courseMongoId ? String(p.courseMongoId) : null]).filter(Boolean);
-            const isDirect = enrolledCourseIds.includes(seriesIdStr) || purchasedIds.includes(seriesIdStr);
+            const isDirect = seriesIds.some(sid => enrolledCourseIds.includes(sid) || purchasedIds.includes(sid));
             
             // Check if series links to a batch the student has
             const linkedBatchIds = (series.courseIds || []).concat(series.courseId ? [series.courseId] : []);
             // Check if a batch links to this series
-            const batchIdsThatIncludeThis = parentMap.get(seriesIdStr) || new Set();
+            const batchIdsThatIncludeThis = new Set();
+            seriesIds.forEach(sid => {
+              const parents = parentMap.get(sid);
+              if (parents) parents.forEach(p => batchIdsThatIncludeThis.add(p));
+            });
             const allPossibleParents = [...new Set([...linkedBatchIds, ...Array.from(batchIdsThatIncludeThis)])].map(String);
             
             const isIncluded = allPossibleParents.some(pid => enrolledCourseIds.includes(String(pid)) || purchasedIds.includes(String(pid)));
@@ -227,6 +239,9 @@ export const getAllTestSeries = async (req, res) => {
       });
     }
 
+    if (publicCacheKey) {
+      setCache(publicCacheKey, finalResult, 30);
+    }
     res.json(finalResult);
   } catch (error) {
     console.error('Error fetching test series:', error);
@@ -239,6 +254,9 @@ export const createTestSeries = async (req, res) => {
   try {
     console.log('POST /api/test-series - Received series data:', req.body);
     const result = await db.collection('testSeries').insertOne(req.body);
+    clearCachePattern('test_series:');
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_base:');
     console.log('Series created successfully with ID:', result.insertedId);
     res.status(201).json({ _id: result.insertedId, ...req.body });
   } catch (error) {
@@ -286,6 +304,9 @@ export const updateTestSeries = async (req, res) => {
       return res.status(404).json({ error: 'Test series not found' });
     }
 
+    clearCachePattern('test_series:');
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_base:');
     console.log('Series updated successfully');
     res.json({ message: 'Series updated successfully' });
   } catch (error) {
@@ -344,6 +365,9 @@ export const deleteTestSeries = async (req, res) => {
       { $pull: { enrolledCourses: { $in: idVariants } } }
     );
 
+    clearCachePattern('test_series:');
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_base:');
     res.json({ message: 'Series deleted successfully' });
   } catch (error) {
     console.error('Error deleting test series:', error);
@@ -355,6 +379,9 @@ export const deleteTestSeries = async (req, res) => {
 export const deleteAllTestSeries = async (req, res) => {
   try {
     const result = await db.collection('testSeries').deleteMany({});
+    clearCachePattern('test_series:');
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_base:');
     res.json({ success: true, message: `Deleted ${result.deletedCount} test series` });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete all test series' });
@@ -367,6 +394,9 @@ export const bulkCreateTestSeries = async (req, res) => {
     const { series } = req.body;
     if (!Array.isArray(series) || series.length === 0) return res.status(400).json({ error: 'No series provided' });
     const result = await db.collection('testSeries').insertMany(series);
+    clearCachePattern('test_series:');
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_base:');
     res.status(201).json({ success: true, inserted: result.insertedCount });
   } catch (error) {
     res.status(500).json({ error: 'Failed to bulk create test series' });
@@ -381,6 +411,9 @@ export const updateAllTestSeries = async (req, res) => {
       const { id, _id, ...data } = update;
       if (id) await db.collection('testSeries').updateOne({ id }, { $set: data });
     }
+    clearCachePattern('test_series:');
+    clearCachePattern('course_tests:');
+    clearCachePattern('test_base:');
     res.json({ success: true, message: `Updated ${updates.length} series` });
   } catch (error) {
     res.status(500).json({ error: 'Failed to update all test series' });

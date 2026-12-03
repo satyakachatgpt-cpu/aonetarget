@@ -51,13 +51,36 @@ export const evaluateTest = ({ questions, answers, test }) => {
       }
     }
 
+    const rawSolution = q.solution || q.fullSolution || q.questionSolution || q.detailed_solution || null;
+    const rawExplanation = q.explanation || q.solutionEn || q.solutionHi || '';
+    const collectedImages = [];
+    if (rawSolution && typeof rawSolution === 'object' && Array.isArray(rawSolution.images)) {
+      rawSolution.images.forEach(img => { if (img && typeof img === 'string') collectedImages.push(img); });
+    }
+    if (q.solutionImage && typeof q.solutionImage === 'string' && !collectedImages.includes(q.solutionImage)) {
+      collectedImages.push(q.solutionImage);
+    }
+    const solutionText = typeof rawSolution === 'string'
+      ? rawSolution.trim()
+      : (rawSolution && typeof rawSolution === 'object' ? (rawSolution.text || '').trim() : '');
+    const normalizedSolution = (solutionText || collectedImages.length > 0)
+      ? {
+          heading: (rawSolution && typeof rawSolution === 'object' && rawSolution.heading) ? rawSolution.heading : 'Solution',
+          text: solutionText,
+          images: collectedImages
+        }
+      : null;
+
     return {
       questionId: qIdStr,
       studentAnswer,
       correctAnswer: normalizedCorrect,
       isCorrect,
       marks,
-      negativeMarks: (!isCorrect && studentAnswer) ? negMarks : 0
+      negativeMarks: (!isCorrect && studentAnswer) ? negMarks : 0,
+      solution: normalizedSolution,
+      explanation: rawExplanation || solutionText || '',
+      solutionImage: collectedImages[0] || null
     };
   });
 

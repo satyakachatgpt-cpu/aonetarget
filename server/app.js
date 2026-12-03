@@ -65,11 +65,11 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", "https://checkout.razorpay.com", "https://www.youtube.com", "https://static.cloudflareinsights.com"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.tailwindcss.com", "https://checkout.razorpay.com", "https://www.youtube.com", "https://s.ytimg.com", "https://static.cloudflareinsights.com"],
         scriptSrcAttr: ["'unsafe-inline'"],
         styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-        imgSrc: ["'self'", "data:", "https://res.cloudinary.com", "https://img.youtube.com", "https://files.aonetarget.in"],
-        frameSrc: ["https://www.youtube.com", "https://checkout.razorpay.com", "https://files.aonetarget.in"],
+        imgSrc: ["'self'", "data:", "https://res.cloudinary.com", "https://img.youtube.com", "https://i.ytimg.com", "https://files.aonetarget.in", "https://cdn-icons-png.flaticon.com", "https://www.freeiconspng.com", "https://picsum.photos"],
+        frameSrc: ["https://www.youtube.com", "https://checkout.razorpay.com", "https://api.razorpay.com", "https://files.aonetarget.in"],
         connectSrc: ["'self'", "https://api.razorpay.com", "https://files.aonetarget.in", "https://cloudflareinsights.com"],
         fontSrc: ["'self'", "https://fonts.gstatic.com"],
       },
@@ -143,8 +143,8 @@ if (process.env.NODE_ENV === 'production') {
   app.use(express.static(path.join(__dirname, "../client/dist"), {
     maxAge: 0,
     setHeaders: (res, filePath) => {
-      // Hashed Vite assets in dist/assets get 1-year immutable caching
-      if (filePath.includes(path.join('dist', 'assets')) || filePath.includes('/assets/')) {
+      // Hashed Vite assets and local woff2 icon fonts get 1-year immutable caching
+      if (filePath.includes(path.join('dist', 'assets')) || filePath.includes('/assets/') || filePath.endsWith('.woff2')) {
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       } else if (
         filePath.endsWith('index.html') ||

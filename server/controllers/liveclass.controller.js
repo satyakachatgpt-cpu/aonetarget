@@ -4,6 +4,7 @@ import { syncLiveStream } from '../services/liveStream.service.js';
 import { findCourse, getRelatedCourseIds, getCourseIdVariants } from '../services/course.service.js';
 import { isPurchaseExpired } from '../utils/helpers.js';
 import Student from '../models/Student.js';
+import { getCache, setCache, clearCachePattern } from '../utils/memoryCache.js';
 
 const { ObjectId } = mongoose.Types;
 
@@ -54,6 +55,9 @@ const calculateStreamStatus = (item) => {
 export const getLiveVideos = async (req, res) => {
   const db = getDb();
   try {
+    const cached = getCache('live_videos:all');
+    if (cached) return res.json(cached);
+
     const liveVideos = await db.collection('liveVideos').find({}).toArray();
     const courseLiveStreams = await db.collection('liveClasses').find({}).toArray();
 
@@ -71,6 +75,7 @@ export const getLiveVideos = async (req, res) => {
       };
     }).sort((a, b) => new Date(a.publishOn || a.date || a.createdAt) - new Date(b.publishOn || b.date || b.createdAt));
 
+    setCache('live_videos:all', calculated, 15);
     res.json(calculated);
   } catch (error) {
     console.error('Error fetching live videos:', error);
@@ -81,6 +86,9 @@ export const getLiveVideos = async (req, res) => {
 export const createLiveVideo = async (req, res) => {
   try {
     const result = await syncLiveStream(null, req.body, 'create');
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.status(201).json({ success: true, ...result });
   } catch (error) {
     console.error('Create live video error:', error);
@@ -92,6 +100,9 @@ export const updateLiveVideo = async (req, res) => {
   try {
     const { _id, ...updateData } = req.body;
     await syncLiveStream(req.params.id, updateData, 'update');
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Live video updated and synced' });
   } catch (error) {
     console.error('Update live video error:', error);
@@ -102,6 +113,9 @@ export const updateLiveVideo = async (req, res) => {
 export const deleteLiveVideo = async (req, res) => {
   try {
     await syncLiveStream(req.params.id, null, 'delete');
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Live video deleted across all collections' });
   } catch (error) {
     console.error('Delete live video error:', error);
@@ -114,7 +128,11 @@ export const deleteLiveVideo = async (req, res) => {
 export const getLiveClasses = async (req, res) => {
   const db = getDb();
   try {
+    const cached = getCache('live_classes:all');
+    if (cached) return res.json(cached);
+
     const classes = await db.collection('liveClasses').find({}).toArray();
+    setCache('live_classes:all', classes, 15);
     res.json(classes);
   } catch (error) {
     console.error('Error fetching live classes:', error);
@@ -126,6 +144,9 @@ export const createLiveClass = async (req, res) => {
   const db = getDb();
   try {
     const result = await db.collection('liveClasses').insertOne(req.body);
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.status(201).json({ _id: result.insertedId, ...req.body });
   } catch (error) {
     console.error('Error creating live class:', error);
@@ -142,6 +163,9 @@ export const updateLiveClass = async (req, res) => {
       { $set: updateData }
     );
     if (result.matchedCount === 0) return res.status(404).json({ error: 'Live class not found' });
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Live class updated' });
   } catch (error) {
     console.error('Error updating live class:', error);
@@ -154,6 +178,9 @@ export const deleteLiveClass = async (req, res) => {
   try {
     const result = await db.collection('liveClasses').deleteOne({ id: req.params.id });
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Live class not found' });
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Live class deleted' });
   } catch (error) {
     console.error('Error deleting live class:', error);
@@ -234,6 +261,9 @@ export const deleteCourseLiveClass = async (req, res) => {
   try {
     const result = await db.collection('liveClasses').deleteOne({ id: req.params.id, courseId: req.params.courseId });
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Live class not found' });
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Live class deleted' });
   } catch (error) {
     console.error('Error deleting live class:', error);
@@ -256,6 +286,9 @@ export const startLiveStream = async (req, res) => {
 
     // Use central sync helper
     await syncLiveStream(id, update, 'update');
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Live stream started successfully' });
   } catch (error) {
     console.error('Start live stream error:', error);
@@ -301,6 +334,9 @@ export const endLiveStream = async (req, res) => {
 
     // Use central sync helper
     await syncLiveStream(id, update, 'update');
+    clearCachePattern('live_videos:');
+    clearCachePattern('live_classes:');
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Live stream ended successfully' });
   } catch (error) {
     console.error('End live stream error:', error);

@@ -96,6 +96,9 @@ export const connectDB = async (isInitialConnect = true) => {
       await _db.collection('posts').createIndex({ status: 1 });
       await _db.collection('news').createIndex({ status: 1, createdAt: -1 });
       await _db.collection('news').createIndex({ id: 1 });
+      await _db.collection('blog').createIndex({ createdAt: -1 });
+      await _db.collection('blog').createIndex({ status: 1, createdAt: -1 });
+      await _db.collection('blog').createIndex({ id: 1 });
 
       // 🚀 P1: Production Performance Indexes
       // 1. Purchases: Speed up standalone access checks and enrollment verification

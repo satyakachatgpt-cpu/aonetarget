@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { blogAPI } from '../services/apiClient';
+import { blogAPI, apiCache, API_BASE_URL } from '../services/apiClient';
 import { counsellingAPI } from '../services/communicationService';
 import { useAuthStore } from '../store/authStore';
 import { getImageUrl, getPdfUrl, openPlayStoreForNews } from '../lib/utils';
@@ -8,14 +8,63 @@ import DOMPurify from 'dompurify';
 import { Share } from '@capacitor/share';
 import { Capacitor } from '@capacitor/core';
 
+const hydrateNewsFromCache = (articleId?: string): any => {
+  if (!articleId) return null;
+  try {
+    const itemCached = apiCache[`${API_BASE_URL}/blog/${encodeURIComponent(articleId)}`]?.data;
+    if (itemCached && (itemCached.id === articleId || itemCached._id === articleId)) {
+      return {
+        ...itemCached,
+        imageUrl: getImageUrl(itemCached.thumbnail || itemCached.imageUrl || itemCached.image),
+        date: itemCached.publishDate || (itemCached.createdAt ? new Date(itemCached.createdAt).toLocaleDateString('en-IN') : '')
+      };
+    }
+    const listSources = [
+      apiCache[`${API_BASE_URL}/blog`]?.data,
+      apiCache[`${API_BASE_URL}/blog?summary=1&limit=20&published=1`]?.data,
+      apiCache[`${API_BASE_URL}/blog?summary=1&published=1`]?.data,
+      apiCache[`${API_BASE_URL}/blog?summary=1&limit=20`]?.data,
+      apiCache[`${API_BASE_URL}/blog?summary=1`]?.data,
+    ];
+    for (const list of listSources) {
+      if (Array.isArray(list)) {
+        const found = list.find((n: any) => n.id === articleId || n._id === articleId);
+        if (found) {
+          return {
+            ...found,
+            imageUrl: getImageUrl(found.thumbnail || found.imageUrl || found.image),
+            date: found.publishDate || (found.createdAt ? new Date(found.createdAt).toLocaleDateString('en-IN') : '')
+          };
+        }
+      }
+    }
+    for (const key of ['home_news_cache', 'all_news_cache']) {
+      const raw = sessionStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const found = Array.isArray(parsed) ? parsed.find((n: any) => n.id === articleId || n._id === articleId) : null;
+        if (found) {
+          return {
+            ...found,
+            imageUrl: getImageUrl(found.thumbnail || found.imageUrl || found.image),
+            date: found.publishDate || (found.createdAt ? new Date(found.createdAt).toLocaleDateString('en-IN') : '')
+          };
+        }
+      }
+    }
+  } catch {}
+  return null;
+};
+
 const NewsArticle: React.FC = () => {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const { isAuthenticated, student } = useAuthStore();
   
-  const [news, setNews] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const [news, setNews] = useState<any>(() => hydrateNewsFromCache(id));
+  const [loading, setLoading] = useState(() => !news);
+  const [contentLoading, setContentLoading] = useState(() => !(news?.content || news?.message));
 
   // Lead Gate & Form State
   const [isUnlocked, setIsUnlocked] = useState(false);
@@ -36,22 +85,41 @@ const NewsArticle: React.FC = () => {
   }, [isAuthenticated]);
 
   useEffect(() => {
+    if (!id) {
+      setLoading(false);
+      setContentLoading(false);
+      return;
+    }
+    const hydrated = hydrateNewsFromCache(id);
+    if (hydrated) {
+      setNews(hydrated);
+      setLoading(false);
+      setContentLoading(!(hydrated.content || hydrated.message));
+    } else {
+      setNews(null);
+      setLoading(true);
+      setContentLoading(true);
+    }
     const fetchNewsArticle = async () => {
       try {
-        const data = await blogAPI.getAll();
-        const article = (Array.isArray(data) ? data : []).find((n: any) => n.id === id || n._id === id);
-        
+        let article = await blogAPI.getById(id).catch(() => null);
+        if (!article) {
+          const data = await blogAPI.getAll().catch(() => []);
+          article = (Array.isArray(data) ? data : []).find((n: any) => n.id === id || n._id === id);
+        }
+
         if (article) {
           setNews({
             ...article,
-            imageUrl: getImageUrl(article.thumbnail || article.imageUrl),
-            date: article.publishDate || new Date(article.createdAt).toLocaleDateString('en-IN')
+            imageUrl: getImageUrl(article.thumbnail || article.imageUrl || article.image),
+            date: article.publishDate || (article.createdAt ? new Date(article.createdAt).toLocaleDateString('en-IN') : '')
           });
         }
       } catch (error) {
         console.error('Failed to fetch article details:', error);
       } finally {
         setLoading(false);
+        setContentLoading(false);
       }
     };
 
@@ -424,10 +492,18 @@ const NewsArticle: React.FC = () => {
           {Capacitor.isNativePlatform() || isUnlocked ? (
             /* Full news view (In Native App or when unlocked) */
             <div className="space-y-8">
-              <div 
-                className="text-[17px] leading-[1.8] text-gray-700 tracking-normal font-normal rich-text-content"
-                dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(news.content || '') }}
-              />
+              {contentLoading && !news.content && !news.message ? (
+                <div className="space-y-3 animate-pulse py-2">
+                  <div className="h-4 bg-gray-100 rounded w-full"></div>
+                  <div className="h-4 bg-gray-100 rounded w-5/6"></div>
+                  <div className="h-4 bg-gray-100 rounded w-4/6"></div>
+                </div>
+              ) : (
+                <div 
+                  className="text-[17px] leading-[1.8] text-gray-700 tracking-normal font-normal rich-text-content"
+                  dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(news.content || news.message || '') }}
+                />
+              )}
 
               {/* Important Links & Official Notification Table - Placed at the END of Content */}
               {renderImportantLinks()}
@@ -458,10 +534,18 @@ const NewsArticle: React.FC = () => {
             /* Teaser Preview with App Gate & Read More Button */
             <div className="space-y-6">
               <div className="relative max-h-[220px] sm:max-h-[260px] overflow-hidden select-none">
-                <div 
-                  className="text-[17px] leading-[1.8] text-gray-700 tracking-normal font-normal rich-text-content"
-                  dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(news.content || '') }}
-                />
+                {contentLoading && !news.content && !news.message ? (
+                  <div className="space-y-3 animate-pulse py-2">
+                    <div className="h-4 bg-gray-100 rounded w-full"></div>
+                    <div className="h-4 bg-gray-100 rounded w-5/6"></div>
+                    <div className="h-4 bg-gray-100 rounded w-4/6"></div>
+                  </div>
+                ) : (
+                  <div 
+                    className="text-[17px] leading-[1.8] text-gray-700 tracking-normal font-normal rich-text-content"
+                    dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(news.content || news.message || '') }}
+                  />
+                )}
                 {/* Fade out gradient overlay */}
                 <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-white via-white/90 to-transparent pointer-events-none" />
               </div>

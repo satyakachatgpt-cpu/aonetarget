@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import DOMPurify from 'dompurify';
 import { Share } from '@capacitor/share';
 import { Capacitor } from '@capacitor/core';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { getImageUrl, getVideoUrl, getPdfUrl, getYouTubeThumbnail, getGradientPlaceholder, toYouTubeEmbed, isYouTubeUrl, isLiveUrl } from '../lib/utils';
-import StudentVideoPlayer from '../components/student/StudentVideoPlayer';
+const loadStudentVideoPlayer = () => import('../components/student/StudentVideoPlayer');
+const StudentVideoPlayer = React.lazy(loadStudentVideoPlayer);
 import { CourseTopNav } from './course-details/components/CourseTopNav';
 import { CourseOverviewHeader } from './course-details/components/CourseOverviewHeader';
 import { VisualPreviewCarousel } from './course-details/components/VisualPreviewCarousel';
@@ -26,8 +27,80 @@ import { Course, Video, Progress } from '../types';
 import { useAuthStore } from '../store/authStore';
 import { useUIStore } from '../store/uiStore';
 import { CATEGORY_GRADIENTS } from '../constants';
-import { API_BASE_URL as _API_BASE_URL, getAuthHeaders as getStudentAuthHeaders } from '../services/apiClient';
+import { API_BASE_URL as _API_BASE_URL, getAuthHeaders as getStudentAuthHeaders, cachedFetch, invalidateCache, apiCache } from '../services/apiClient';
 const API_BASE_URL = _API_BASE_URL;
+
+function getInitialCachedCourse(courseId: string | undefined, stateCourse?: any): Course | null {
+  if (!courseId) return null;
+  const targetId = String(courseId);
+  try {
+    const cached = sessionStorage.getItem(`course_cache_${targetId}`);
+    if (cached) return JSON.parse(cached);
+  } catch { }
+  if (stateCourse && (String(stateCourse.id || '') === targetId || String(stateCourse._id || '') === targetId)) {
+    return stateCourse;
+  }
+  try {
+    for (const key of Object.keys(apiCache)) {
+      if (!key.includes('/courses')) continue;
+      const data = apiCache[key]?.data;
+      if (!data) continue;
+      if (Array.isArray(data)) {
+        const match = data.find((c: any) => c && (String(c.id || '') === targetId || String(c._id || '') === targetId));
+        if (match) return match;
+      } else if (typeof data === 'object') {
+        if (Array.isArray(data.courses)) {
+          const match = data.courses.find((c: any) => c && (String(c.id || '') === targetId || String(c._id || '') === targetId));
+          if (match) return match;
+        } else if (String(data.id || '') === targetId || String(data._id || '') === targetId) {
+          return data;
+        }
+      }
+    }
+    const homeCoursesRaw = sessionStorage.getItem('home_courses_cache');
+    if (homeCoursesRaw) {
+      const homeCourses = JSON.parse(homeCoursesRaw);
+      if (Array.isArray(homeCourses)) {
+        const match = homeCourses.find((c: any) => c && (String(c.id || '') === targetId || String(c._id || '') === targetId));
+        if (match) return match;
+      }
+    }
+  } catch { }
+  return null;
+}
+
+function getLocalCourseEnrollment(courseId: string | undefined, storeStudent?: any): { enrolled: boolean; expired: boolean } {
+  if (!courseId) return { enrolled: false, expired: false };
+  const currentId = String(courseId);
+  const matchesCourse = (c: any) => String(c?.id || c?._id || c?.courseId || c || '') === currentId;
+  try {
+    const isExpired = sessionStorage.getItem(`course_expired_${currentId}`) === 'true';
+    if (sessionStorage.getItem(`course_enrolled_${currentId}`) === 'true') {
+      return { enrolled: true, expired: isExpired };
+    }
+    const candidates: any[] = [];
+    if (storeStudent) candidates.push(storeStudent);
+    for (const key of ['student', 'studentData']) {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        try {
+          candidates.push(JSON.parse(raw));
+        } catch { }
+      }
+    }
+    for (const parsed of candidates) {
+      const enrolledList = Array.isArray(parsed?.enrolledCourses) ? parsed.enrolledCourses : [];
+      const enrolledBatch = parsed?.enrolledBatch;
+      const isPreEnrolled = enrolledList.some(matchesCourse) || (enrolledBatch && String(enrolledBatch) === currentId);
+      if (isPreEnrolled) {
+        return { enrolled: true, expired: isExpired };
+      }
+    }
+    return { enrolled: false, expired: isExpired };
+  } catch {
+    return { enrolled: false, expired: false };
+  }
+}
 
 // Local Video interface removed; using Course/Video/Progress from ../types
 
@@ -81,14 +154,8 @@ const CourseDetails: React.FC = () => {
   const location = useLocation();
   const { student } = useAuthStore();
   const setShowBottomNavOnCourse = useUIStore(s => s.setShowBottomNavOnCourse);
-  const [course, setCourse] = useState<Course | null>(() => {
-    try {
-      const cached = sessionStorage.getItem(`course_cache_${id}`);
-      return cached ? JSON.parse(cached) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [initialCourse] = useState<Course | null>(() => getInitialCachedCourse(id, (location.state as any)?.course));
+  const [course, setCourse] = useState<Course | null>(initialCourse);
   const [videos, setVideos] = useState<Video[]>(() => {
     try {
       const cached = sessionStorage.getItem(`course_media_cache_${id}`);
@@ -111,41 +178,12 @@ const CourseDetails: React.FC = () => {
     return [];
   });
   const [progress, setProgress] = useState<Progress>({ completedVideos: [], completedTests: [], completedNotes: [] });
-  const [loading, setLoading] = useState<boolean>(() => {
-    try {
-      const cached = sessionStorage.getItem(`course_cache_${id}`);
-      return !cached;
-    } catch {
-      return true;
-    }
-  });
-  const [isEnrolled, setIsEnrolled] = useState(() => {
-    try {
-      const studentData = localStorage.getItem('student') || localStorage.getItem('studentData');
-      if (studentData) {
-        const parsed = JSON.parse(studentData);
-        const enrolledList = parsed.enrolledCourses || [];
-        const enrolledBatch = parsed.enrolledBatch;
-        const currentId = id ? String(id) : '';
-        return enrolledList.some((c: any) => String(c.id || c._id || c) === currentId) || String(enrolledBatch) === currentId;
-      }
-    } catch { }
-    return false;
-  });
+  const [loading, setLoading] = useState<boolean>(() => !initialCourse);
+  const [isEnrolled, setIsEnrolled] = useState(() => getLocalCourseEnrollment(id, student).enrolled);
   const [mainTab, setMainTab] = useState<'overview' | 'content'>(() => {
     if (location.state?.tab === 'content' || location.state?.openContent) return 'content';
-    try {
-      const studentData = localStorage.getItem('student') || localStorage.getItem('studentData');
-      if (studentData) {
-        const parsed = JSON.parse(studentData);
-        const enrolledList = parsed.enrolledCourses || [];
-        const enrolledBatch = parsed.enrolledBatch;
-        const currentId = id ? String(id) : '';
-        const isPreEnrolled = enrolledList.some((c: any) => String(c.id || c._id || c) === currentId) || String(enrolledBatch) === currentId;
-        if (isPreEnrolled) return 'content';
-      }
-    } catch { }
-    return 'overview';
+    const local = getLocalCourseEnrollment(id, student);
+    return local.enrolled && !local.expired ? 'content' : 'overview';
   });
   const [activeTab, setActiveTab] = useState<'videos' | 'notes' | 'tests' | 'live'>('videos');
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
@@ -179,9 +217,11 @@ const CourseDetails: React.FC = () => {
       }
     } catch { }
   };
-  const [isCourseExpired, setIsCourseExpired] = useState(false);
-  const [enrollmentStatus, setEnrollmentStatus] = useState<string>('not_enrolled');
-  const [checkingEnrollment, setCheckingEnrollment] = useState<boolean>(() => !isEnrolled);
+  const [isCourseExpired, setIsCourseExpired] = useState(() => getLocalCourseEnrollment(id, student).expired);
+  const [enrollmentStatus, setEnrollmentStatus] = useState<string>(() => {
+    const local = getLocalCourseEnrollment(id, student);
+    return local.expired ? 'expired' : (local.enrolled ? 'active' : 'not_enrolled');
+  });
   const [showVideoPlayer, setShowVideoPlayer] = useState(false);
   const [selectedVideo, setSelectedVideo] = useState<Video | null>(null);
   const [liveMessages, setLiveMessages] = useState<any[]>([]);
@@ -199,6 +239,27 @@ const CourseDetails: React.FC = () => {
     const handleResize = () => setIsLandscape(window.innerWidth > window.innerHeight);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Preload StudentVideoPlayer chunk and YouTube IFrame API when idle for instant video playback
+  useEffect(() => {
+    const preloadPlayerAssets = () => {
+      loadStudentVideoPlayer().catch(() => {});
+      if (typeof window !== 'undefined' && !(window as any).YT?.Player && !document.getElementById('yt-sdk-scr')) {
+        const script = document.createElement('script');
+        script.id = 'yt-sdk-scr';
+        script.src = 'https://www.youtube.com/iframe_api';
+        script.async = true;
+        document.head.appendChild(script);
+      }
+    };
+
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const idleId = (window as any).requestIdleCallback(preloadPlayerAssets, { timeout: 1500 });
+      return () => (window as any).cancelIdleCallback?.(idleId);
+    }
+    const timer = setTimeout(preloadPlayerAssets, 300);
+    return () => clearTimeout(timer);
   }, []);
 
   const fetchLiveMessages = async (vId: string) => {
@@ -425,19 +486,23 @@ const CourseDetails: React.FC = () => {
   };
 
   const getStudentId = () => {
-    const studentData = localStorage.getItem('studentData');
-    if (studentData) {
-      try {
-        const parsed = JSON.parse(studentData);
-        // Standardize resolution logic to match backend variants
-        return parsed._id || parsed.id || parsed.userId || parsed.studentId || '';
-      } catch {
-        return '';
+    const storeId = student?.id || (student as any)?._id || (student as any)?.userId || (student as any)?.studentId;
+    if (storeId) return String(storeId);
+    for (const key of ['studentData', 'student']) {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          const resolved = parsed._id || parsed.id || parsed.userId || parsed.studentId;
+          if (resolved) return String(resolved);
+        } catch { }
       }
     }
     return '';
   };
   const studentId = getStudentId();
+  const activeFetchRef = useRef(0);
+  const prevIdRef = useRef(id);
 
   const [folders, setFolders] = useState<any[]>(() => {
     try {
@@ -482,6 +547,8 @@ const CourseDetails: React.FC = () => {
   }, [student?.id, id]);
 
   const fetchCourseData = async () => {
+    const requestId = ++activeFetchRef.current;
+    const isStale = () => requestId !== activeFetchRef.current;
     try {
       const h = getAuthHeaders();
       const withTimeout = <T,>(promise: Promise<T>, timeoutMs = 8000, fallback: T): Promise<T> => {
@@ -530,10 +597,11 @@ const CourseDetails: React.FC = () => {
         })().catch(() => null),
         8000,
         null
-      ) : Promise.resolve(null);
+      ) : Promise.resolve({ enrolled: false, isExpired: false, status: 'not_enrolled' });
 
       // Fast progressive unblock: update each section the instant its API resolves
       coursePromise.then(courseData => {
+        if (isStale()) return;
         if (courseData && !courseData.error) {
           setCourse(courseData);
           setLoading(false);
@@ -544,54 +612,19 @@ const CourseDetails: React.FC = () => {
       });
 
       videosPromise.then(videosData => {
-        if (Array.isArray(videosData)) setVideos(videosData);
+        if (!isStale() && Array.isArray(videosData)) setVideos(videosData);
       });
       notesPromise.then(notesData => {
-        if (Array.isArray(notesData)) setNotes(notesData);
+        if (!isStale() && Array.isArray(notesData)) setNotes(notesData);
       });
       testsPromise.then(testsData => {
-        if (Array.isArray(testsData)) setTests(testsData.filter((t: Test) => !t.status || t.status === 'active'));
+        if (!isStale() && Array.isArray(testsData)) setTests(testsData.filter((t: Test) => !t.status || t.status === 'active'));
       });
       foldersPromise.then(foldersData => {
-        if (Array.isArray(foldersData)) setFolders(foldersData);
+        if (!isStale() && Array.isArray(foldersData)) setFolders(foldersData);
       });
-
-      const [courseData, videosData, notesData, testsData, foldersData, enrolledData] = await Promise.all([
-        coursePromise,
-        videosPromise,
-        notesPromise,
-        testsPromise,
-        foldersPromise,
-        enrolledPromise
-      ]);
-
-      const finalVideos = Array.isArray(videosData) ? videosData : [];
-      const finalNotes = Array.isArray(notesData) ? notesData : [];
-      const finalTests = Array.isArray(testsData) ? testsData.filter((t: Test) => !t.status || t.status === 'active') : [];
-      const finalFolders = Array.isArray(foldersData) ? foldersData : [];
-
-      if (courseData && !courseData.error) {
-        setCourse(courseData);
-        try {
-          sessionStorage.setItem(`course_cache_${id}`, JSON.stringify(courseData));
-        } catch { }
-      }
-
-      try {
-        sessionStorage.setItem(`course_media_cache_${id}`, JSON.stringify({
-          videos: finalVideos,
-          notes: finalNotes,
-          tests: finalTests,
-          folders: finalFolders
-        }));
-      } catch { }
-
-      setVideos(finalVideos);
-      setNotes(finalNotes);
-      setTests(finalTests);
-      setFolders(finalFolders);
-
-      if (enrolledData) {
+      enrolledPromise.then(enrolledData => {
+        if (isStale() || !enrolledData) return;
         const enrolledFlag = Boolean(enrolledData.enrolled);
         const expiredFlag = Boolean(enrolledData.isExpired);
         setIsEnrolled(enrolledFlag);
@@ -618,26 +651,55 @@ const CourseDetails: React.FC = () => {
             setMainTab('content');
           }
         }
-      } else {
-        setIsEnrolled(false);
-        setIsCourseExpired(false);
-        setEnrollmentStatus('not_enrolled');
+      });
+
+      const [courseData, videosData, notesData, testsData, foldersData] = await Promise.all([
+        coursePromise,
+        videosPromise,
+        notesPromise,
+        testsPromise,
+        foldersPromise,
+        enrolledPromise
+      ]);
+
+      if (isStale()) return;
+
+      const finalVideos = Array.isArray(videosData) ? videosData : [];
+      const finalNotes = Array.isArray(notesData) ? notesData : [];
+      const finalTests = Array.isArray(testsData) ? testsData.filter((t: Test) => !t.status || t.status === 'active') : [];
+      const finalFolders = Array.isArray(foldersData) ? foldersData : [];
+
+      if (courseData && !courseData.error) {
+        setCourse(courseData);
         try {
-          if (id) {
-            sessionStorage.removeItem(`course_enrolled_${id}`);
-            sessionStorage.removeItem(`course_expired_${id}`);
-          }
+          sessionStorage.setItem(`course_cache_${id}`, JSON.stringify(courseData));
         } catch { }
       }
+
+      try {
+        sessionStorage.setItem(`course_media_cache_${id}`, JSON.stringify({
+          videos: finalVideos,
+          notes: finalNotes,
+          tests: finalTests,
+          folders: finalFolders
+        }));
+      } catch { }
+
+      setVideos(finalVideos);
+      setNotes(finalNotes);
+      setTests(finalTests);
+      setFolders(finalFolders);
     } catch (error) {
       // Fetch failed
     } finally {
-      setCheckingEnrollment(false);
-      setLoading(false);
+      if (!isStale()) {
+        setLoading(false);
+      }
     }
   };
 
   const activateEnrolledState = (targetCourseId?: string) => {
+    invalidateCache('/students/');
     setIsEnrolled(true);
     setIsCourseExpired(false);
     setEnrollmentStatus('active');
@@ -971,9 +1033,8 @@ const CourseDetails: React.FC = () => {
     if (course?.content?.upsell?.enabled && course.content.upsell.courses.length > 0) {
       const fetchUpsell = async () => {
         try {
-          const res = await fetch(`${API_BASE_URL}/courses`);
-          if (res.ok) {
-            const all = await res.json();
+          const all = await cachedFetch(`${API_BASE_URL}/courses`);
+          if (Array.isArray(all)) {
             const recommended = all.filter((c: any) =>
               course.content?.upsell?.courses.includes(c.title || c.name) &&
               (c.id || c._id) !== (course.id || course._id)
@@ -987,26 +1048,45 @@ const CourseDetails: React.FC = () => {
   }, [course]);
 
   useEffect(() => {
-    // Check local student enrollment on id change
-    try {
-      const studentData = localStorage.getItem('student') || localStorage.getItem('studentData');
-      if (studentData) {
-        const parsed = JSON.parse(studentData);
-        const enrolledList = parsed.enrolledCourses || [];
-        const enrolledBatch = parsed.enrolledBatch;
-        const currentId = id ? String(id) : '';
-        const isPreEnrolled = enrolledList.some((c: any) => String(c.id || c._id || c) === currentId) || String(enrolledBatch) === currentId;
-        if (isPreEnrolled) {
-          setIsEnrolled(true);
-          setMainTab('content');
-          return;
+    if (prevIdRef.current !== id) {
+      prevIdRef.current = id;
+      const nextInitialCourse = getInitialCachedCourse(id, (location.state as any)?.course);
+      setCourse(nextInitialCourse);
+      setLoading(!nextInitialCourse);
+      setNavigationHistory([]);
+      try {
+        const cachedMedia = sessionStorage.getItem(`course_media_cache_${id}`);
+        if (cachedMedia) {
+          const parsedMedia = JSON.parse(cachedMedia);
+          setVideos(parsedMedia.videos || []);
+          setNotes(parsedMedia.notes || []);
+          setTests(parsedMedia.tests || []);
+          setFolders(parsedMedia.folders || []);
+        } else {
+          setVideos([]);
+          setNotes([]);
+          setTests([]);
+          setFolders([]);
         }
+      } catch {
+        setVideos([]);
+        setNotes([]);
+        setTests([]);
+        setFolders([]);
       }
-    } catch { }
-    setIsEnrolled(false);
-    setIsCourseExpired(false);
-    setEnrollmentStatus('not_enrolled');
-  }, [id]);
+    }
+
+    // Check local student enrollment on id change
+    const local = getLocalCourseEnrollment(id, student);
+    setIsEnrolled(local.enrolled);
+    setIsCourseExpired(local.expired);
+    setEnrollmentStatus(local.expired ? 'expired' : (local.enrolled ? 'active' : 'not_enrolled'));
+    if (local.enrolled && !local.expired) {
+      setMainTab('content');
+    } else if (location.state?.tab !== 'content' && !location.state?.openContent) {
+      setMainTab('overview');
+    }
+  }, [id, student]);
 
   useEffect(() => {
     fetchCourseData();
@@ -1017,24 +1097,33 @@ const CourseDetails: React.FC = () => {
       fetchCourseProgress();
     };
 
-    window.addEventListener('focus', fetchCourseProgress);
     window.addEventListener('app:content-updated', handleContentUpdate);
     window.addEventListener('app:live-status-changed', handleContentUpdate);
 
-    // Auto-poll stream status if on live tab or player is active
-    const pollInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && (activeTab === 'live' || showVideoPlayer)) {
-        fetchCourseData();
-      }
-    }, 6000);
-
     return () => {
-      window.removeEventListener('focus', fetchCourseProgress);
       window.removeEventListener('app:content-updated', handleContentUpdate);
       window.removeEventListener('app:live-status-changed', handleContentUpdate);
-      clearInterval(pollInterval);
     };
-  }, [id, location.pathname, student?.id, activeTab, showVideoPlayer]);
+  }, [id, student?.id]);
+
+  // Lightweight live-stream status refresh only when on live tab or player is active
+  useEffect(() => {
+    if (activeTab !== 'live' && !showVideoPlayer) return;
+    const pollInterval = setInterval(async () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible' || !id) return;
+      try {
+        const res = await fetch(`${API_BASE_URL}/courses/${id}/videos?studentId=${studentId}&t=${Date.now()}`, {
+          headers: getAuthHeaders(),
+          cache: 'no-store'
+        });
+        if (res.ok) {
+          const videosData = await res.json();
+          if (Array.isArray(videosData)) setVideos(videosData);
+        }
+      } catch { }
+    }, 30000);
+    return () => clearInterval(pollInterval);
+  }, [id, studentId, activeTab, showVideoPlayer]);
 
   // Sync Bottom Navigation: Show BottomNav on course page when student is enrolled & active
   useEffect(() => {
@@ -1592,8 +1681,8 @@ const CourseDetails: React.FC = () => {
         </main>
       )}
 
-      {/* Ultra-Premium Floating Gradient Checkout Bar (Hidden during check & for active enrolled students) */}
-      {!checkingEnrollment && !showVideoPlayer && (!isEnrolled || isCourseExpired) && (
+      {/* Ultra-Premium Floating Gradient Checkout Bar (Hidden for active enrolled students) */}
+      {!showVideoPlayer && (!isEnrolled || isCourseExpired) && (
         <CourseCheckoutBar
           course={course}
           isPaidCourse={isPaidCourse}
@@ -1630,49 +1719,55 @@ const CourseDetails: React.FC = () => {
       />
 
       {showVideoPlayer && selectedVideo && (
-        <StudentVideoPlayer
-          videoId={selectedVideo.id || selectedVideo._id || ''}
-          src={toYouTubeEmbed(
-            selectedVideo.recordedLink ||
-            selectedVideo.recordingUrl ||
-            selectedVideo.replayUrl ||
-            selectedVideo.youtubeUrl ||
-            selectedVideo.videoUrl ||
-            selectedVideo.url ||
-            selectedVideo.meetingLink ||
-            selectedVideo.liveUrl ||
-            selectedVideo.streamUrl ||
-            ''
-          )}
-          title={selectedVideo.title}
-          courseTitle={course?.name || course?.title}
-          courseId={id}
-          duration={
-            selectedVideo.duration && selectedVideo.duration !== '00:00'
-              ? selectedVideo.duration
-              : (selectedVideo.startedAt || selectedVideo.startTime) && (selectedVideo.endedAt || selectedVideo.endTime)
-                ? String(Math.floor((new Date(selectedVideo.endedAt || selectedVideo.endTime).getTime() - new Date(selectedVideo.startedAt || selectedVideo.startTime).getTime()) / 1000))
-                : undefined
-          }
-          isLive={
-            (selectedVideo.contentType === 'live_stream' || selectedVideo.type === 'live' || selectedVideo.platform === 'youtube_live') &&
-            computeEffectiveStatus(selectedVideo) === 'live'
-          }
-          onClose={closeVideoPlayer}
-          onMarkComplete={() => {
-            const vId = selectedVideo.id || selectedVideo._id;
-            const stableVId = vId ? getVideoId(selectedVideo, videos.indexOf(selectedVideo)) : '';
-            if (stableVId) markVideoComplete(stableVId as string);
-          }}
-          chatMessages={liveMessages}
-          onSendMessage={(msg) => {
-            handleSendLiveMessage(msg);
-          }}
-          onNext={handleAutoNext}
-          pdf1={selectedVideo.pdf1 || selectedVideo.pdf1Url || selectedVideo.pdfUrl}
-          pdf2={selectedVideo.pdf2 || selectedVideo.pdf2Url}
-          studyMaterial={selectedVideo.studyMaterial || selectedVideo.studyMaterialUrl || selectedVideo.documentUrl || selectedVideo.material}
-        />
+        <Suspense fallback={
+          <div className="fixed inset-0 z-[100] bg-black flex items-center justify-center">
+            <div className="w-10 h-10 border-4 border-white/20 border-t-white rounded-full animate-spin" />
+          </div>
+        }>
+          <StudentVideoPlayer
+            videoId={selectedVideo.id || selectedVideo._id || ''}
+            src={toYouTubeEmbed(
+              selectedVideo.recordedLink ||
+              selectedVideo.recordingUrl ||
+              selectedVideo.replayUrl ||
+              selectedVideo.youtubeUrl ||
+              selectedVideo.videoUrl ||
+              selectedVideo.url ||
+              selectedVideo.meetingLink ||
+              selectedVideo.liveUrl ||
+              selectedVideo.streamUrl ||
+              ''
+            )}
+            title={selectedVideo.title}
+            courseTitle={course?.name || course?.title}
+            courseId={id}
+            duration={
+              selectedVideo.duration && selectedVideo.duration !== '00:00'
+                ? selectedVideo.duration
+                : (selectedVideo.startedAt || selectedVideo.startTime) && (selectedVideo.endedAt || selectedVideo.endTime)
+                  ? String(Math.floor((new Date(selectedVideo.endedAt || selectedVideo.endTime).getTime() - new Date(selectedVideo.startedAt || selectedVideo.startTime).getTime()) / 1000))
+                  : undefined
+            }
+            isLive={
+              (selectedVideo.contentType === 'live_stream' || selectedVideo.type === 'live' || selectedVideo.platform === 'youtube_live') &&
+              computeEffectiveStatus(selectedVideo) === 'live'
+            }
+            onClose={closeVideoPlayer}
+            onMarkComplete={() => {
+              const vId = selectedVideo.id || selectedVideo._id;
+              const stableVId = vId ? getVideoId(selectedVideo, videos.indexOf(selectedVideo)) : '';
+              if (stableVId) markVideoComplete(stableVId as string);
+            }}
+            chatMessages={liveMessages}
+            onSendMessage={(msg) => {
+              handleSendLiveMessage(msg);
+            }}
+            onNext={handleAutoNext}
+            pdf1={selectedVideo.pdf1 || selectedVideo.pdf1Url || selectedVideo.pdfUrl}
+            pdf2={selectedVideo.pdf2 || selectedVideo.pdf2Url}
+            studyMaterial={selectedVideo.studyMaterial || selectedVideo.studyMaterialUrl || selectedVideo.documentUrl || selectedVideo.material}
+          />
+        </Suspense>
       )}
       {/* Enrollment / Payment Success Modal */}
       {showSuccessModal && (

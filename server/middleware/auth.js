@@ -55,10 +55,14 @@ export function generateSignedUrl(filePath, expiresInSeconds = 3600) {
 }
 
 export function verifySignedUrl(filePath, signature, expiry) {
-  if (Math.floor(Date.now() / 1000) > parseInt(expiry)) return false;
+  if (!signature || typeof signature !== 'string') return false;
+  if (Math.floor(Date.now() / 1000) > parseInt(expiry, 10)) return false;
   const data = `${filePath}:${expiry}`;
   const expected = crypto.createHmac('sha256', JWT_SECRET).update(data).digest('hex');
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
 }
 
 export async function authMiddleware(req, res, next) {

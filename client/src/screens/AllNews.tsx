@@ -1,21 +1,46 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { blogAPI, newsAPI } from '../services/apiClient';
+import { blogAPI, newsAPI, apiCache, API_BASE_URL } from '../services/apiClient';
 import { getImageUrl, openPlayStoreForNews } from '../lib/utils';
 import { Capacitor } from '@capacitor/core';
 
 const AllNews: React.FC = () => {
   const navigate = useNavigate();
-  const [news, setNews] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [news, setNews] = useState<any[]>(() => {
+    try {
+      const ssAll = sessionStorage.getItem('all_news_cache');
+      if (ssAll) {
+        const parsed = JSON.parse(ssAll);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      const mem =
+        apiCache[`${API_BASE_URL}/blog?summary=1&published=1`]?.data ||
+        apiCache[`${API_BASE_URL}/blog?summary=1`]?.data ||
+        apiCache[`${API_BASE_URL}/blog`]?.data ||
+        apiCache[`${API_BASE_URL}/news?summary=1&published=1`]?.data ||
+        apiCache[`${API_BASE_URL}/news?summary=1`]?.data ||
+        apiCache[`${API_BASE_URL}/news`]?.data;
+      if (Array.isArray(mem) && mem.length > 0) {
+        return mem
+          .map((n: any) => ({ ...n, thumbnail: getImageUrl(n.thumbnail || n.imageUrl || n.image) }))
+          .filter((n: any) => (n.status === 'published' || n.status === 'active' || n.isActive !== false) && n.status !== 'draft');
+      }
+      const ssHome = sessionStorage.getItem('home_news_cache');
+      if (ssHome) {
+        const parsed = JSON.parse(ssHome);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      return [];
+    } catch { return []; }
+  });
+  const [loading, setLoading] = useState(() => news.length === 0);
 
   useEffect(() => {
     const fetchNews = async () => {
       try {
-        setLoading(true);
-        let newsData = await blogAPI.getAll().catch(() => []);
+        let newsData = await blogAPI.getSummary(undefined, true).catch(() => []);
         if (!Array.isArray(newsData) || newsData.length === 0) {
-          newsData = await newsAPI.getAll().catch(() => []);
+          newsData = await newsAPI.getSummary(undefined, true).catch(() => []);
         }
 
         const activeNews = (Array.isArray(newsData) ? newsData : []).map((n: any) => ({
@@ -40,6 +65,7 @@ const AllNews: React.FC = () => {
         });
 
         setNews(activeNews);
+        try { sessionStorage.setItem('all_news_cache', JSON.stringify(activeNews)); } catch {}
       } catch (error) {
         console.error('Failed to fetch news:', error);
       } finally {

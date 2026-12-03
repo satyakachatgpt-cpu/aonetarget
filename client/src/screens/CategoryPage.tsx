@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import MockTests from './MockTests';
 import { useNavigate, useParams } from 'react-router-dom';
-import { categoriesAPI, subcategoriesAPI, coursesAPI, subjectsAPI, testsAPI, testSeriesAPI, pdfsAPI, getAuthHeaders, invalidateCache } from '../services/apiClient';
+import { categoriesAPI, subcategoriesAPI, coursesAPI, subjectsAPI, testsAPI, testSeriesAPI, pdfsAPI, cachedFetch, apiCache, API_BASE_URL } from '../services/apiClient';
 import { getImageUrl, getPdfUrl } from '../lib/utils';
 import { useAuthStore } from '../store/authStore';
-import { API_BASE_URL } from '../services/apiClient';
 
 interface Category {
   _id?: string;
@@ -629,6 +628,8 @@ export const SeriesDetailView: React.FC<{
 
                   {canAttempt ? (
                     <button
+                      onMouseEnter={() => import('./TestTaking').catch(() => {})}
+                      onTouchStart={() => import('./TestTaking').catch(() => {})}
                       onClick={() => navigate(`/test/${test.id || test._id}`, {
                         state: {
                           seriesId: series.id || series._id,
@@ -675,6 +676,8 @@ const NeetIitJeePage: React.FC<{
   testsList?: any[];
   pdfsList?: any[];
   enrolledSeriesIds?: Set<string>;
+  onNeedTests?: () => void;
+  onNeedPdfs?: () => void;
 }> = ({ 
   category, 
   courses, 
@@ -685,7 +688,9 @@ const NeetIitJeePage: React.FC<{
   testSeriesList = [],
   testsList = [],
   pdfsList = [],
-  enrolledSeriesIds = new Set()
+  enrolledSeriesIds = new Set(),
+  onNeedTests,
+  onNeedPdfs
 }) => {
   const navigate = useNavigate();
   const branches = category.branchesL1 || [];
@@ -694,6 +699,14 @@ const NeetIitJeePage: React.FC<{
 
   const isMockTestBranch = activeBranch === 'mock-test' || activeBranch.toLowerCase().includes('test') || activeBranch.toLowerCase().includes('mock');
   const isPdfBranch = activeBranch === 'pdfs' || activeBranch.toLowerCase().includes('pdf') || activeBranch.toLowerCase().includes('notes') || activeBranch.toLowerCase().includes('ebook');
+
+  useEffect(() => {
+    if (isMockTestBranch) onNeedTests?.();
+  }, [isMockTestBranch, onNeedTests]);
+
+  useEffect(() => {
+    if (isPdfBranch) onNeedPdfs?.();
+  }, [isPdfBranch, onNeedPdfs]);
 
   const categorySubcategories = useMemo(() => {
     return subcategories.filter(s => s.categoryId === category.id && (s.level1Branch === activeBranch || !s.level1Branch));
@@ -812,7 +825,7 @@ const NeetIitJeePage: React.FC<{
       <SeriesDetailView
         series={selectedSeries}
         tests={testsList}
-        isEnrolled={enrolledSeriesIds.has(String(selectedSeries.id || selectedSeries._id)) || selectedSeries.isEnrolled === true}
+        isEnrolled={enrolledSeriesIds.has(String(selectedSeries.id || '')) || enrolledSeriesIds.has(String(selectedSeries._id || '')) || selectedSeries.isEnrolled === true}
         categoryTitle={category.title}
         categoryPath={`/explore/${category.id || category._id}`}
         onBack={() => setSelectedSeries(null)}
@@ -904,7 +917,7 @@ const NeetIitJeePage: React.FC<{
                         key={series.id || series._id || idx}
                         series={series}
                         allTests={testsList}
-                        isEnrolled={enrolledSeriesIds.has(String(series.id || series._id)) || series.isEnrolled === true}
+                        isEnrolled={enrolledSeriesIds.has(String(series.id || '')) || enrolledSeriesIds.has(String(series._id || '')) || series.isEnrolled === true}
                         categoryTitle={category.title}
                         onSelect={() => setSelectedSeries(series)}
                       />
@@ -1039,7 +1052,7 @@ const NeetIitJeePage: React.FC<{
                         key={series.id || series._id || idx}
                         series={series}
                         allTests={testsList}
-                        isEnrolled={enrolledSeriesIds.has(String(series.id || series._id)) || series.isEnrolled === true}
+                        isEnrolled={enrolledSeriesIds.has(String(series.id || '')) || enrolledSeriesIds.has(String(series._id || '')) || series.isEnrolled === true}
                         categoryTitle={category.title}
                         onSelect={() => setSelectedSeries(series)}
                       />
@@ -1515,84 +1528,203 @@ const DynamicCategoryPage: React.FC<{
   );
 };
 
+const resolveCategoryFromList = (allCats: Category[], categoryId?: string): Category | null => {
+  if (!Array.isArray(allCats) || !categoryId) return null;
+  const targetParam = decodeURIComponent(String(categoryId || '')).toLowerCase().trim();
+  let resolvedCat = allCats.find((c: Category) => {
+    const cId = String(c.id || '').toLowerCase().trim();
+    const cMongoId = String(c._id || '').toLowerCase().trim();
+    const cTitle = String(c.title || '').toLowerCase().trim();
+    const cSlug = cTitle.replace(/\s+/g, '-');
+    return (
+      (cId && cId === targetParam) ||
+      (cMongoId && cMongoId === targetParam) ||
+      (cTitle && cTitle === targetParam) ||
+      (cSlug && cSlug === targetParam)
+    );
+  });
+  if (!resolvedCat && targetParam.includes('nursing')) {
+    if (targetParam.includes('bsc')) {
+      resolvedCat = allCats.find((c: Category) => {
+        const cTitle = String(c.title || '').toLowerCase();
+        const cId = String(c.id || '').toLowerCase();
+        return (cTitle.includes('bsc') && cTitle.includes('nursing')) || (cId.includes('bsc') && cId.includes('nursing'));
+      });
+    } else {
+      resolvedCat = allCats.find((c: Category) => {
+        const cTitle = String(c.title || '').toLowerCase();
+        const cId = String(c.id || '').toLowerCase();
+        return (cTitle === 'nursing' || (!cTitle.includes('bsc') && cTitle.includes('nursing'))) ||
+               (cId === 'nursing' || (!cId.includes('bsc') && cId.includes('nursing')));
+      });
+    }
+  }
+  return resolvedCat || null;
+};
+
+const getNumericOrder = (val: any) => {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+};
+
+const sortSubcategoriesList = (subs: SubCategory[]) =>
+  subs
+    .filter((s: SubCategory) => s.isActive)
+    .sort((a: any, b: any) => {
+      const diff = getNumericOrder(a.order) - getNumericOrder(b.order);
+      return diff !== 0 ? diff : String(a._id || a.id).localeCompare(String(b._id || b.id));
+    });
+
+const sortSubjectsList = (subjs: Subject[]) =>
+  subjs
+    .filter((s: Subject) => s.status === 'active')
+    .sort((a: any, b: any) => {
+      const diff = getNumericOrder(a.order) - getNumericOrder(b.order);
+      return diff !== 0 ? diff : String(a._id || a.id).localeCompare(String(b._id || b.id));
+    });
+
+interface CategorySnapshot {
+  category: Category | null;
+  subcategories: SubCategory[];
+  subjects: Subject[];
+  courses: any[];
+  enrolledCourseIds: string[];
+}
+
+const readCategorySnapshot = (categoryId?: string, studentId?: string): CategorySnapshot | null => {
+  if (!categoryId) return null;
+  try {
+    const raw = sessionStorage.getItem(`category_snapshot_${categoryId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.category) return parsed;
+    }
+  } catch { /* ignore storage errors */ }
+
+  // Fallback: hydrate synchronously from in-memory apiCache (populated by Home/Explore)
+  const cachedCats = apiCache[`${API_BASE_URL}/categories`]?.data;
+  const resolvedCat = Array.isArray(cachedCats) ? resolveCategoryFromList(cachedCats, categoryId) : null;
+  if (!resolvedCat) return null;
+
+  const cachedByCat = apiCache[`${API_BASE_URL}/subcategories?categoryId=${categoryId}`]?.data;
+  const cachedAllSubs = apiCache[`${API_BASE_URL}/subcategories`]?.data;
+  let cachedSubs: SubCategory[] = [];
+  if (Array.isArray(cachedByCat)) {
+    cachedSubs = cachedByCat;
+  } else if (Array.isArray(cachedAllSubs)) {
+    const catKeys = [resolvedCat.id, resolvedCat._id, resolvedCat.title]
+      .map(k => String(k || '').toLowerCase().trim())
+      .filter(Boolean);
+    cachedSubs = cachedAllSubs.filter((s: SubCategory) => {
+      const sCat = String(s.categoryId || '').toLowerCase().trim();
+      return sCat && catKeys.includes(sCat);
+    });
+  }
+  const cachedSubjs = apiCache[`${API_BASE_URL}/subjects`]?.data;
+  const cachedCourses = apiCache[`${API_BASE_URL}/courses`]?.data;
+  const cachedEnrolled = studentId ? apiCache[`${API_BASE_URL}/students/${studentId}/courses`]?.data : null;
+
+  return {
+    category: resolvedCat,
+    subcategories: sortSubcategoriesList(cachedSubs),
+    subjects: Array.isArray(cachedSubjs) ? sortSubjectsList(cachedSubjs) : [],
+    courses: Array.isArray(cachedCourses) ? cachedCourses : [],
+    enrolledCourseIds: Array.isArray(cachedEnrolled) ? cachedEnrolled.map((c: any) => c.id || c._id) : []
+  };
+};
+
 const CategoryPage: React.FC = () => {
   const navigate = useNavigate();
   const { categoryId } = useParams<{ categoryId: string }>();
   const { student } = useAuthStore();
-  
-  const [category, setCategory] = useState<Category | null>(null);
-  const [subcategories, setSubcategories] = useState<SubCategory[]>([]);
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [courses, setCourses] = useState<any[]>([]);
+  const studentId = student?.id || student?._id;
+  const initialSnapshot = useMemo(() => readCategorySnapshot(categoryId, studentId), [categoryId, studentId]);
+
+  const [category, setCategory] = useState<Category | null>(() => initialSnapshot?.category || null);
+  const [subcategories, setSubcategories] = useState<SubCategory[]>(() => initialSnapshot?.subcategories || []);
+  const [subjects, setSubjects] = useState<Subject[]>(() => initialSnapshot?.subjects || []);
+  const [courses, setCourses] = useState<any[]>(() => initialSnapshot?.courses || []);
   const [testSeriesList, setTestSeriesList] = useState<any[]>([]);
   const [testsList, setTestsList] = useState<any[]>([]);
   const [pdfsList, setPdfsList] = useState<any[]>([]);
   const [enrolledSeriesIds, setEnrolledSeriesIds] = useState<Set<string>>(new Set());
-  const [enrolledCourseIds, setEnrolledCourseIds] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [enrolledCourseIds, setEnrolledCourseIds] = useState<string[]>(() => initialSnapshot?.enrolledCourseIds || []);
+  const [loading, setLoading] = useState<boolean>(() => !initialSnapshot?.category);
   const [selectedSubFilter, setSelectedSubFilter] = useState<string | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [selectedSeries, setSelectedSeries] = useState<any | null>(null);
+  const loadedTestsCatRef = useRef<string | null>(null);
+  const loadedPdfsCatRef = useRef<string | null>(null);
+
+  const loadTestsOnDemand = useCallback(async () => {
+    if (!categoryId || loadedTestsCatRef.current === categoryId) return;
+    loadedTestsCatRef.current = categoryId;
+    try {
+      const sId = student?.id || student?._id;
+      const [seriesRes, testsRes] = await Promise.all([
+        testSeriesAPI.getAll({ studentId: sId }).catch(() => []),
+        testsAPI.getAll().catch(() => [])
+      ]);
+      const sList = Array.isArray(seriesRes) ? seriesRes : [];
+      setTestSeriesList(sList);
+      setTestsList(Array.isArray(testsRes) ? testsRes : []);
+
+      const enrolledSet = new Set<string>(enrolledCourseIds.map(String));
+      sList.filter((s: any) => s.isEnrolled && !s.isExpired).forEach((s: any) => {
+        if (s.id) enrolledSet.add(String(s.id));
+        if (s._id) enrolledSet.add(String(s._id));
+      });
+      if (Array.isArray(student?.enrolledCourses)) {
+        student.enrolledCourses.forEach((cid: any) => {
+          if (cid) enrolledSet.add(String(cid));
+        });
+      }
+      setEnrolledSeriesIds(enrolledSet);
+    } catch (e) {
+      console.error('Error loading tests for category:', e);
+    }
+  }, [categoryId, student?.id, student?._id, student?.enrolledCourses, enrolledCourseIds]);
+
+  const loadPdfsOnDemand = useCallback(async () => {
+    if (!categoryId || loadedPdfsCatRef.current === categoryId) return;
+    loadedPdfsCatRef.current = categoryId;
+    try {
+      const pdfsRes = await pdfsAPI.getAll().catch(() => []);
+      setPdfsList(Array.isArray(pdfsRes) ? pdfsRes : []);
+    } catch (e) {
+      console.error('Error loading PDFs for category:', e);
+    }
+  }, [categoryId]);
 
   useEffect(() => {
+    const snap = readCategorySnapshot(categoryId, student?.id || student?._id);
+    if (snap?.category) {
+      setCategory(snap.category);
+      setSubcategories(snap.subcategories);
+      setSubjects(snap.subjects);
+      setCourses(snap.courses);
+      setEnrolledCourseIds(snap.enrolledCourseIds);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     const load = async () => {
       try {
-        setLoading(true);
         const sId = student?.id || student?._id;
 
-        const [cats, subs, subjs, coursesRes, enrolledRes, seriesRes, testsRes, pdfsRes] = await Promise.all([
+        const [cats, subs, subjs, coursesRes, enrolledRes] = await Promise.all([
           categoriesAPI.getAll().catch(() => []),
           subcategoriesAPI.getAll(categoryId).catch(() => []),
           subjectsAPI.getAll().catch(() => []),
           coursesAPI.getAll().catch(() => []),
-          sId ? fetch(`${API_BASE_URL}/students/${sId}/courses?t=${Date.now()}`, { headers: getAuthHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => []) : Promise.resolve([]),
-          testSeriesAPI.getAll({ studentId: sId }).catch(() => []),
-          testsAPI.getAll().catch(() => []),
-          pdfsAPI.getAll().catch(() => [])
+          sId ? cachedFetch(`${API_BASE_URL}/students/${sId}/courses`, 25000).catch(() => []) : Promise.resolve([])
         ]);
 
-        const sList = Array.isArray(seriesRes) ? seriesRes : [];
-        setTestSeriesList(sList);
-        setTestsList(Array.isArray(testsRes) ? testsRes : []);
-        setPdfsList(Array.isArray(pdfsRes) ? pdfsRes : []);
-
-        const enrolledSet = new Set<string>();
-        sList.filter((s: any) => s.isEnrolled).forEach((s: any) => {
-          enrolledSet.add(String(s.id || s._id || ''));
-        });
-        setEnrolledSeriesIds(enrolledSet);
-
-        const targetParam = decodeURIComponent(String(categoryId || '')).toLowerCase().trim();
         const allCats = Array.isArray(cats) ? cats : [];
-        let resolvedCat = allCats.find((c: Category) => {
-          const cId = String(c.id || '').toLowerCase().trim();
-          const cMongoId = String(c._id || '').toLowerCase().trim();
-          const cTitle = String(c.title || '').toLowerCase().trim();
-          const cSlug = cTitle.replace(/\s+/g, '-');
-          return (
-            (cId && cId === targetParam) ||
-            (cMongoId && cMongoId === targetParam) ||
-            (cTitle && cTitle === targetParam) ||
-            (cSlug && cSlug === targetParam)
-          );
-        });
-        if (!resolvedCat && targetParam.includes('nursing')) {
-          if (targetParam.includes('bsc')) {
-            resolvedCat = allCats.find((c: Category) => {
-              const cTitle = String(c.title || '').toLowerCase();
-              const cId = String(c.id || '').toLowerCase();
-              return (cTitle.includes('bsc') && cTitle.includes('nursing')) || (cId.includes('bsc') && cId.includes('nursing'));
-            });
-          } else {
-            resolvedCat = allCats.find((c: Category) => {
-              const cTitle = String(c.title || '').toLowerCase();
-              const cId = String(c.id || '').toLowerCase();
-              return (cTitle === 'nursing' || (!cTitle.includes('bsc') && cTitle.includes('nursing'))) ||
-                     (cId === 'nursing' || (!cId.includes('bsc') && cId.includes('nursing')));
-            });
-          }
-        }
+        const resolvedCat = resolveCategoryFromList(allCats, categoryId);
         setCategory(resolvedCat || null);
+
         let resolvedSubs = Array.isArray(subs) ? subs : [];
         if (resolvedSubs.length === 0 && resolvedCat) {
           try {
@@ -1611,35 +1743,27 @@ const CategoryPage: React.FC = () => {
             }
           } catch (e) { }
         }
-        setSubcategories(resolvedSubs
-          .filter((s: SubCategory) => s.isActive)
-          .sort((a: any, b: any) => {
-            const getOrderValue = (val: any) => {
-              const n = Number(val);
-              return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
-            };
-            const aVal = getOrderValue(a.order);
-            const bVal = getOrderValue(b.order);
-            if (aVal !== bVal) return aVal - bVal;
-            return String(a._id || a.id).localeCompare(String(b._id || b.id));
-          }));
-
-        setSubjects((Array.isArray(subjs) ? subjs : [])
-          .filter((s: Subject) => s.status === 'active')
-          .sort((a: any, b: any) => {
-            const getOrderValue = (val: any) => {
-              const n = Number(val);
-              return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
-            };
-            const aVal = getOrderValue(a.order);
-            const bVal = getOrderValue(b.order);
-            if (aVal !== bVal) return aVal - bVal;
-            return String(a._id || a.id).localeCompare(String(b._id || b.id));
-          }));
-
+        const sortedSubs = sortSubcategoriesList(resolvedSubs);
+        const sortedSubjs = sortSubjectsList(Array.isArray(subjs) ? subjs : []);
         const purchasedIds = Array.isArray(enrolledRes) ? enrolledRes.map((c: any) => c.id || c._id) : [];
+        const coursesList = Array.isArray(coursesRes) ? coursesRes : [];
+
+        setSubcategories(sortedSubs);
+        setSubjects(sortedSubjs);
         setEnrolledCourseIds(purchasedIds);
-        setCourses(Array.isArray(coursesRes) ? coursesRes : []);
+        setCourses(coursesList);
+
+        if (categoryId && resolvedCat) {
+          try {
+            sessionStorage.setItem(`category_snapshot_${categoryId}`, JSON.stringify({
+              category: resolvedCat,
+              subcategories: sortedSubs,
+              subjects: sortedSubjs,
+              courses: coursesList,
+              enrolledCourseIds: purchasedIds
+            }));
+          } catch { /* ignore storage quota errors */ }
+        }
       } catch (error) {
         console.error('Error loading category:', error);
       } finally {
@@ -1647,32 +1771,7 @@ const CategoryPage: React.FC = () => {
       }
     };
     load();
-
-    // Auto-refresh when user switches back to this tab (admin may have made changes)
-    const handleTabFocus = () => {
-      invalidateCache('tests');
-      invalidateCache('test-series');
-      invalidateCache('categories');
-      invalidateCache('courses');
-      load();
-    };
-    const handleTabVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        invalidateCache('tests');
-        invalidateCache('test-series');
-        invalidateCache('categories');
-        invalidateCache('courses');
-        load();
-      }
-    };
-
-    window.addEventListener('focus', handleTabFocus);
-    document.addEventListener('visibilitychange', handleTabVisibility);
-    return () => {
-      window.removeEventListener('focus', handleTabFocus);
-      document.removeEventListener('visibilitychange', handleTabVisibility);
-    };
-  }, [categoryId, student?.id]);
+  }, [categoryId, studentId]);
 
   const categoryCourses = useMemo(() => {
     let filtered = [];
@@ -1829,7 +1928,7 @@ const CategoryPage: React.FC = () => {
       <SeriesDetailView
         series={selectedSeries}
         tests={testsList}
-        isEnrolled={enrolledSeriesIds.has(String(selectedSeries.id || selectedSeries._id)) || selectedSeries.isEnrolled === true}
+        isEnrolled={enrolledSeriesIds.has(String(selectedSeries.id || '')) || enrolledSeriesIds.has(String(selectedSeries._id || '')) || selectedSeries.isEnrolled === true}
         categoryTitle={category.title}
         categoryPath={`/explore/${category.id || category._id || categoryId}`}
         onBack={() => setSelectedSeries(null)}
@@ -1850,6 +1949,8 @@ const CategoryPage: React.FC = () => {
        testsList={testsList}
        pdfsList={pdfsList}
        enrolledSeriesIds={enrolledSeriesIds}
+       onNeedTests={loadTestsOnDemand}
+       onNeedPdfs={loadPdfsOnDemand}
      />;
   }
 

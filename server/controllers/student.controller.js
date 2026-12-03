@@ -79,10 +79,18 @@ export const getStudents = async (req, res) => {
         query.status = 'active';
         query.isBanned = { $ne: true };
       } else if (status === 'inactive' || status === 'blocked') {
-        query.$or = [
-          { status: 'inactive' },
-          { isBanned: true }
-        ];
+        const statusCondition = {
+          $or: [
+            { status: 'inactive' },
+            { isBanned: true }
+          ]
+        };
+        if (query.$or) {
+          query.$and = [{ $or: query.$or }, statusCondition];
+          delete query.$or;
+        } else {
+          query.$or = statusCondition.$or;
+        }
       }
     }
 

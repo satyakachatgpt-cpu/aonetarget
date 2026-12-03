@@ -7,9 +7,6 @@ import SplashScreen from './components/SplashScreen';
 import BackButtonHandler from './components/BackButtonHandler';
 import { useAuthStore } from './store/authStore';
 import { clearAdminSession } from './services/apiClient';
-import FreeContent from './screens/FreeContent';
-import FreeVideosList from './screens/FreeVideosList';
-import StudyDashboard from './screens/StudyDashboard';
 
 // Resilient Lazy Loader: Automatically retries on dynamic import failures (e.g. after Vite restarts/HMR invalidations)
 const lazyRetry = (importFn: () => Promise<any>) =>
@@ -132,6 +129,9 @@ const RefundPolicy = lazyRetry(() => import('./screens/RefundPolicy'));
 const PDFViewerScreen = lazyRetry(() => import('./screens/PDFViewerScreen'));
 const WatchPage = lazyRetry(() => import('./screens/WatchPage'));
 const MyTests = lazyRetry(() => import('./screens/MyTests'));
+const FreeContent = lazyRetry(() => import('./screens/FreeContent'));
+const FreeVideosList = lazyRetry(() => import('./screens/FreeVideosList'));
+const StudyDashboard = lazyRetry(() => import('./screens/StudyDashboard'));
 
 const PageLoader = () => (
   <div className="flex items-center justify-center h-[100dvh] w-full bg-[#283593] animate-in fade-in duration-300 overflow-hidden">
@@ -294,29 +294,25 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // Idle-prefetch core student screens so tab & course clicks open instantaneously
+  // Idle-prefetch top student routes so course & explore clicks open instantaneously
   useEffect(() => {
     if (isAdminRoute()) return;
+    if (typeof navigator !== 'undefined' && (navigator as any).connection?.saveData) return;
     const prefetchStudentRoutes = () => {
       const loaders = [
         () => import('./screens/CourseDetails'),
         () => import('./screens/ExploreCourses'),
         () => import('./screens/MyCourses'),
-        () => import('./screens/LiveClasses'),
-        () => import('./screens/MockTests'),
-        () => import('./screens/CategoryPage'),
-        () => import('./screens/StudentProfile'),
-        () => import('./screens/ChatsScreen'),
       ];
       loaders.forEach((load, idx) => {
-        setTimeout(() => { load().catch(() => {}); }, 800 + idx * 250);
+        setTimeout(() => { load().catch(() => {}); }, 2500 + idx * 1000);
       });
     };
     if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      const id = (window as any).requestIdleCallback(prefetchStudentRoutes, { timeout: 2000 });
+      const id = (window as any).requestIdleCallback(prefetchStudentRoutes, { timeout: 5000 });
       return () => (window as any).cancelIdleCallback?.(id);
     }
-    const timer = setTimeout(prefetchStudentRoutes, 1200);
+    const timer = setTimeout(prefetchStudentRoutes, 2500);
     return () => clearTimeout(timer);
   }, []);
 

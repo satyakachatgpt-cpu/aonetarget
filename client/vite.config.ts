@@ -17,7 +17,10 @@ export default defineConfig(({ mode }) => {
         registerType: 'autoUpdate',
         injectRegister: 'script',
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp}'],
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],
           globIgnores: ['**/KaTeX_*', '**/AdminDashboard*', '**/Tests-*', '**/PDFViewerScreen*', '**/StudentVideoPlayer*'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],

@@ -146,6 +146,45 @@ export const getResultById = async (req, res) => {
       console.error('Live ranking failed in single fetch:', rankErr);
     }
 
+    // Enrich questionResults with latest solution (text & images) for review
+    if (Array.isArray(enriched.questionResults) && enriched.questionResults.length > 0 && enriched.testId) {
+      try {
+        const qList = await db.collection('questions')
+          .find({ testId: { $in: [String(enriched.testId), ...(isNaN(enriched.testId) ? [] : [Number(enriched.testId)])] } })
+          .project({ id: 1, _id: 1, solution: 1, solutionImage: 1, explanation: 1, solutionEn: 1, solutionHi: 1, fullSolution: 1, questionSolution: 1, detailed_solution: 1 })
+          .toArray();
+        const qMap = new Map();
+        qList.forEach(qDoc => {
+          if (qDoc.id) qMap.set(String(qDoc.id), qDoc);
+          if (qDoc._id) qMap.set(String(qDoc._id), qDoc);
+        });
+        enriched.questionResults = enriched.questionResults.map(qr => {
+          const qDoc = qMap.get(String(qr.questionId));
+          if (!qDoc) return qr;
+          const rawSol = qDoc.solution || qDoc.fullSolution || qDoc.questionSolution || qDoc.detailed_solution || qr.solution || null;
+          const imgs = [];
+          if (rawSol && typeof rawSol === 'object' && Array.isArray(rawSol.images)) {
+            rawSol.images.forEach(i => { if (i && typeof i === 'string') imgs.push(i); });
+          }
+          if (qDoc.solutionImage && typeof qDoc.solutionImage === 'string' && !imgs.includes(qDoc.solutionImage)) {
+            imgs.push(qDoc.solutionImage);
+          }
+          const txt = typeof rawSol === 'string' ? rawSol.trim() : (rawSol && typeof rawSol === 'object' ? (rawSol.text || '').trim() : '');
+          const normSol = (txt || imgs.length > 0)
+            ? { heading: (rawSol && typeof rawSol === 'object' && rawSol.heading) ? rawSol.heading : 'Solution', text: txt, images: imgs }
+            : qr.solution || null;
+          return {
+            ...qr,
+            solution: normSol,
+            explanation: qr.explanation || qDoc.explanation || qDoc.solutionEn || qDoc.solutionHi || txt || '',
+            solutionImage: imgs[0] || qr.solutionImage || null
+          };
+        });
+      } catch (solErr) {
+        console.warn('Solution enrichment skipped:', solErr.message);
+      }
+    }
+
     res.json(enriched);
   } catch (error) {
     logError({ action: 'GET_RESULT_BY_ID', error, context: { id: req.params.id } });

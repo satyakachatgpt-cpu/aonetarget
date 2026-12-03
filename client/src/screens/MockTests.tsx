@@ -2,8 +2,87 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import StudentSidebar from '../components/StudentSidebar';
-import { testsAPI, testSeriesAPI, coursesAPI, getAuthHeaders, invalidateCache } from '../services/apiClient';
-import { API_BASE_URL } from '../services/apiClient';
+import { getAuthHeaders, invalidateCache, apiCache, cachedFetch, API_BASE_URL } from '../services/apiClient';
+
+const preloadTestTaking = () => {
+  import('./TestTaking').catch(() => {});
+};
+
+const isRealTest = (item: any) => {
+  if (!item) return false;
+  if (item.isSeries === true || item.isSeries === 'true') return false;
+  if (item.status === 'inactive') return false;
+  const hasChildren =
+    (Array.isArray(item.tests) && item.tests.length > 0) ||
+    (Array.isArray(item.children) && item.children.length > 0) ||
+    (Array.isArray(item.subTests) && item.subTests.length > 0);
+  if (hasChildren) return false;
+  return Boolean(item.id || item._id);
+};
+
+const extractFinalTests = (data: any[]) => {
+  const uniqueMap = new Map<string, any>();
+  const traverse = (items: any[]) => {
+    if (!Array.isArray(items)) return;
+    items.forEach((item) => {
+      if (Array.isArray(item.tests)) traverse(item.tests);
+      if (Array.isArray(item.children)) traverse(item.children);
+      if (Array.isArray(item.subTests)) traverse(item.subTests);
+      if (isRealTest(item)) {
+        const id = String(item.id || item._id || '');
+        if (id && !uniqueMap.has(id)) {
+          uniqueMap.set(id, item);
+        }
+      }
+    });
+  };
+  traverse(data);
+  return Array.from(uniqueMap.values());
+};
+
+const sortByOrderDesc = (a: any, b: any) => {
+  const sortA = parseFloat(String(a.sortBy || '0')) || 0;
+  const sortB = parseFloat(String(b.sortBy || '0')) || 0;
+  if (sortB !== sortA) return sortB - sortA;
+  return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime() ||
+    String(b._id || b.id).localeCompare(String(a._id || a.id));
+};
+
+const buildEnrolledSet = (seriesData: any, enrolledRes: any, studentData: any) => {
+  const alreadyEnrolled = new Set<string>();
+  if (Array.isArray(seriesData)) {
+    seriesData.filter((s: any) => s.isEnrolled && !s.isExpired).forEach((s: any) => {
+      if (s.id) alreadyEnrolled.add(String(s.id));
+      if (s._id) alreadyEnrolled.add(String(s._id));
+    });
+  }
+  if (Array.isArray(enrolledRes)) {
+    enrolledRes.forEach((c: any) => {
+      if (!c || c.isExpired) return;
+      if (typeof c === 'string') alreadyEnrolled.add(c);
+      else {
+        if (c.id) alreadyEnrolled.add(String(c.id));
+        if (c._id) alreadyEnrolled.add(String(c._id));
+        (c.content?.testSeries || []).forEach((tsId: any) => {
+          if (tsId) alreadyEnrolled.add(String(tsId));
+        });
+      }
+    });
+  }
+  if (Array.isArray(studentData?.enrolledCourses)) {
+    studentData.enrolledCourses.forEach((cid: any) => {
+      if (cid) alreadyEnrolled.add(String(cid));
+    });
+  }
+  return alreadyEnrolled;
+};
+
+const isSeriesFree = (series: any) =>
+  !series?.price ||
+  Number(series.price) === 0 ||
+  series.isFree === true ||
+  series.free === true ||
+  String(series.price).toLowerCase() === 'free';
 
 interface CourseGroup {
   courseId: string;
@@ -21,18 +100,121 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [student, setStudent] = useState<any>(null);
-  const [tests, setTests] = useState<any[]>([]);
-  const [courses, setCourses] = useState<any[]>([]);
-  const [testSeries, setTestSeries] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+
+  const initialHydration = React.useMemo(() => {
+    let studentData: any = null;
+    try {
+      const raw = localStorage.getItem('studentData');
+      if (raw) studentData = JSON.parse(raw);
+    } catch { }
+
+    const sId = studentData?.id || studentData?._id || '';
+    const searchParams = new URLSearchParams(location.search);
+    const categoryParam = (categoryFilter || searchParams.get('category') || searchParams.get('categoryId') || '').toLowerCase().trim();
+    const cacheKey = `mocktests_cache_${sId || 'guest'}_${categoryParam || 'all'}`;
+
+    let hydratedTests: any[] = [];
+    let hydratedSeries: any[] = [];
+    let hydratedEnrolled = new Set<string>();
+    let hasCache = false;
+
+    try {
+      const ssRaw = sessionStorage.getItem(cacheKey);
+      if (ssRaw) {
+        const parsed = JSON.parse(ssRaw);
+        if (Array.isArray(parsed?.testSeries)) {
+          hydratedTests = Array.isArray(parsed.tests) ? parsed.tests : [];
+          hydratedSeries = parsed.testSeries;
+          hydratedEnrolled = new Set<string>(Array.isArray(parsed.enrolledIds) ? parsed.enrolledIds : []);
+          hasCache = hydratedSeries.length > 0 || hydratedTests.length > 0;
+        }
+      }
+    } catch { }
+
+    if (!hasCache) {
+      try {
+        const cachedTests = apiCache[`${API_BASE_URL}/tests`]?.data;
+        const seriesKey = Object.keys(apiCache).find(k => k.includes('/test-series'));
+        const cachedSeries = seriesKey ? apiCache[seriesKey]?.data : null;
+        const cachedEnrolled = sId ? apiCache[`${API_BASE_URL}/students/${sId}/courses`]?.data : null;
+
+        if (Array.isArray(cachedSeries) && cachedSeries.length > 0) {
+          let filteredSeries = cachedSeries;
+          if (categoryParam) {
+            filteredSeries = filteredSeries.filter((s: any) => {
+              const sCatId = String(s.categoryId || '').toLowerCase().trim();
+              const sCatName = String(s.categoryName || '').toLowerCase().trim();
+              const sCategory = String(s.category || '').toLowerCase().trim();
+              return sCatId === categoryParam || sCatName === categoryParam || sCategory === categoryParam;
+            });
+          }
+          hydratedSeries = [...filteredSeries].sort(sortByOrderDesc);
+          hydratedTests = Array.isArray(cachedTests) ? extractFinalTests(cachedTests).sort(sortByOrderDesc) : [];
+          hydratedEnrolled = buildEnrolledSet(cachedSeries, cachedEnrolled, studentData);
+          hasCache = hydratedSeries.length > 0;
+        }
+      } catch { }
+    }
+
+    let initialActiveSeries: any | null = null;
+    let initialView: 'series' | 'tests' = 'series';
+    let initialIsEnrolled = false;
+    let initialEnrollmentStatus = 'not_enrolled';
+
+    if (!categoryFilter && hydratedSeries.length > 0) {
+      const querySeriesId = searchParams.get('seriesId');
+      const stateSeries = (location.state as any)?.series;
+      const stateSeriesId = (location.state as any)?.seriesId;
+      const targetId = querySeriesId || stateSeriesId || stateSeries?._id || stateSeries?.id;
+      if (targetId) {
+        const found = hydratedSeries.find(ts => String(ts._id || ts.id) === String(targetId));
+        if (found) {
+          initialActiveSeries = found;
+          initialView = 'tests';
+          const sid = String(found.id || found._id);
+          const preEnrolled = hydratedEnrolled.has(sid);
+          if (isSeriesFree(found) || preEnrolled) {
+            initialIsEnrolled = true;
+            initialEnrollmentStatus = found.isExpired ? 'expired' : 'active';
+          } else {
+            initialEnrollmentStatus = found.isExpired ? 'expired' : 'not_enrolled';
+          }
+        }
+      }
+    }
+
+    return {
+      studentData,
+      cacheKey,
+      tests: hydratedTests,
+      testSeries: hydratedSeries,
+      enrolledSeriesIds: hydratedEnrolled,
+      hasCache,
+      activeSeries: initialActiveSeries,
+      currentView: initialView,
+      isEnrolled: initialIsEnrolled,
+      enrollmentStatus: initialEnrollmentStatus,
+    };
+  }, []);
+
+  const [student, setStudent] = useState<any>(initialHydration.studentData);
+  const [tests, setTests] = useState<any[]>(initialHydration.tests);
+  const [testSeries, setTestSeries] = useState<any[]>(initialHydration.testSeries);
+  const [loading, setLoading] = useState<boolean>(!initialHydration.hasCache);
   const [selectedCourse, setSelectedCourse] = useState<string>('all');
-  const [currentView, setCurrentView] = useState<'series' | 'tests'>('series');
-  const [activeSeries, setActiveSeries] = useState<any | null>(null);
-  const [isEnrolled, setIsEnrolled] = useState(false);
-  const [enrollmentStatus, setEnrollmentStatus] = useState<string>('not_enrolled');
+  const [currentView, setCurrentView] = useState<'series' | 'tests'>(initialHydration.currentView);
+  const [activeSeries, setActiveSeries] = useState<any | null>(initialHydration.activeSeries);
+  const [isEnrolled, setIsEnrolled] = useState(initialHydration.isEnrolled);
+  const [enrollmentStatus, setEnrollmentStatus] = useState<string>(initialHydration.enrollmentStatus);
   const [enrolling, setEnrolling] = useState(false);
-  const [enrolledSeriesIds, setEnrolledSeriesIds] = useState<Set<string>>(new Set());
+  const [enrolledSeriesIds, setEnrolledSeriesIds] = useState<Set<string>>(initialHydration.enrolledSeriesIds);
+  const [seriesTestsMap, setSeriesTestsMap] = useState<Record<string, any[]>>({});
+  const [seriesTestsLoading, setSeriesTestsLoading] = useState<boolean>(
+    Boolean(initialHydration.activeSeries && initialHydration.tests.length === 0)
+  );
+  const activeSeriesIdRef = React.useRef<string | null>(
+    initialHydration.activeSeries ? String(initialHydration.activeSeries.id || initialHydration.activeSeries._id) : null
+  );
 
   useEffect(() => {
     const storedStudent = localStorage.getItem('studentData');
@@ -44,27 +226,16 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
       sessionStorage.setItem('postLoginRedirect', location.pathname + location.search);
       navigate('/student-login', { state: { from: location.pathname + location.search } });
     }
+  }, []);
 
-    // Auto-refresh when user switches back to this tab (admin may have made changes)
-    const handleFocus = () => {
-      invalidateCache('tests');
-      invalidateCache('test-series');
-      fetchData();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        invalidateCache('tests');
-        invalidateCache('test-series');
-        fetchData();
-      }
-    };
-
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
+  // Preload TestTaking chunk when idle so START TEST opens immediately
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const idleId = (window as any).requestIdleCallback(preloadTestTaking, { timeout: 1500 });
+      return () => (window as any).cancelIdleCallback?.(idleId);
+    }
+    const timer = setTimeout(preloadTestTaking, 400);
+    return () => clearTimeout(timer);
   }, []);
 
   const fetchData = async () => {
@@ -73,84 +244,62 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
       const studentData = storedStudent ? JSON.parse(storedStudent) : null;
       const sId = studentData?.id || studentData?._id;
 
-      const [testsData, seriesData, coursesData] = await Promise.all([
-        testsAPI.getAll(),
-        testSeriesAPI.getAll({ studentId: sId }),
-        coursesAPI.getAll()
+      const seriesUrl = `${API_BASE_URL}/test-series${sId ? `?studentId=${encodeURIComponent(String(sId))}` : ''}`;
+      const [testsResult, seriesResult, enrolledResult] = await Promise.allSettled([
+        cachedFetch(`${API_BASE_URL}/tests`, 25000),
+        cachedFetch(seriesUrl, 25000),
+        sId
+          ? cachedFetch(`${API_BASE_URL}/students/${sId}/courses`, 25000).catch(() => [])
+          : Promise.resolve([])
       ]);
 
-      const isRealTest = (item: any) => {
-        if (!item) return false;
-        const duration = Number(item.duration) || 0;
-        const marks = Number(item.marks || item.totalMarks) || 0;
-        const questions = Array.isArray(item.questions)
-          ? item.questions.length
-          : Number(item.questions) || Number(item.totalQuestions) || Number(item.numberOfQuestions) || 0;
-        const hasValidData = duration > 0 && (marks > 0 || questions > 0);
-        const hasChildren =
-          (Array.isArray(item.tests) && item.tests.length > 0) ||
-          (Array.isArray(item.children) && item.children.length > 0) ||
-          (Array.isArray(item.subTests) && item.subTests.length > 0);
-        return hasValidData && !hasChildren;
-      };
-
-      const extractFinalTests = (data: any[]) => {
-        const uniqueMap = new Map<string, any>();
-        const uniqueKeySet = new Set<string>();
-        const traverse = (items: any[]) => {
-          if (!Array.isArray(items)) return;
-          items.forEach((item) => {
-            if (Array.isArray(item.tests)) traverse(item.tests);
-            if (Array.isArray(item.children)) traverse(item.children);
-            if (Array.isArray(item.subTests)) traverse(item.subTests);
-            if (isRealTest(item)) {
-              const id = String(item.id || item._id || '');
-              const title = (item.title || item.name || '').trim();
-              const marks = item.marks || item.totalMarks || 0;
-              const duration = item.duration || 0;
-              const contentKey = `${title}-${marks}-${duration}`;
-              if (id && !uniqueMap.has(id)) {
-                if (!uniqueKeySet.has(contentKey)) {
-                  uniqueMap.set(id, item);
-                  uniqueKeySet.add(contentKey);
-                }
-              }
-            }
+      let finalTests: any[] | null = null;
+      if (testsResult.status === 'fulfilled' && Array.isArray(testsResult.value)) {
+        const extracted = extractFinalTests(testsResult.value).sort(sortByOrderDesc);
+        finalTests = extracted;
+        setTests(prev => {
+          const map = new Map<string, any>();
+          extracted.forEach((t: any) => map.set(String(t.id || t._id), t));
+          prev.forEach((t: any) => {
+            const tid = String(t.id || t._id || '');
+            if (tid && !map.has(tid)) map.set(tid, t);
           });
-        };
-        traverse(data);
-        return Array.from(uniqueMap.values());
-      };
-
-      const sortFn = (a: any, b: any) => {
-        const sortA = parseFloat(String(a.sortBy || "0")) || 0;
-        const sortB = parseFloat(String(b.sortBy || "0")) || 0;
-        if (sortB !== sortA) return sortB - sortA;
-        return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime() || 
-               String(b._id || b.id).localeCompare(String(a._id || a.id));
-      };
-
-      setTests(extractFinalTests(testsData).sort(sortFn));
-      const searchParams = new URLSearchParams(location.search);
-      const categoryParam = (categoryFilter || searchParams.get('category') || searchParams.get('categoryId') || '').toLowerCase().trim();
-      let finalSeries = Array.isArray(seriesData) ? seriesData : [];
-      if (categoryParam) {
-        finalSeries = finalSeries.filter((s: any) => {
-          const sCatId = String(s.categoryId || '').toLowerCase().trim();
-          const sCatName = String(s.categoryName || '').toLowerCase().trim();
-          const sCategory = String(s.category || '').toLowerCase().trim();
-          return sCatId === categoryParam || sCatName === categoryParam || sCategory === categoryParam;
+          return Array.from(map.values()).sort(sortByOrderDesc);
         });
       }
-      setTestSeries(finalSeries.sort(sortFn));
-      setCourses(Array.isArray(coursesData) ? coursesData : []);
 
-      // Pre-check which series student is already enrolled in (using server-provided status)
+      const seriesData = seriesResult.status === 'fulfilled' ? seriesResult.value : null;
+      const enrolledRes = enrolledResult.status === 'fulfilled' ? enrolledResult.value : [];
+
+      const searchParams = new URLSearchParams(location.search);
+      const categoryParam = (categoryFilter || searchParams.get('category') || searchParams.get('categoryId') || '').toLowerCase().trim();
+      let sortedSeries: any[] | null = null;
       if (Array.isArray(seriesData)) {
-          const alreadyEnrolled = new Set(
-              seriesData.filter((s: any) => s.isEnrolled).map((s: any) => String(s.id || s._id || ''))
-          );
-          setEnrolledSeriesIds(alreadyEnrolled);
+        let finalSeries = seriesData;
+        if (categoryParam) {
+          finalSeries = finalSeries.filter((s: any) => {
+            const sCatId = String(s.categoryId || '').toLowerCase().trim();
+            const sCatName = String(s.categoryName || '').toLowerCase().trim();
+            const sCategory = String(s.category || '').toLowerCase().trim();
+            return sCatId === categoryParam || sCatName === categoryParam || sCategory === categoryParam;
+          });
+        }
+        sortedSeries = [...finalSeries].sort(sortByOrderDesc);
+        setTestSeries(sortedSeries);
+      }
+
+      const alreadyEnrolled = buildEnrolledSet(seriesData, enrolledRes, studentData);
+      setEnrolledSeriesIds(alreadyEnrolled);
+
+      if (finalTests !== null && sortedSeries !== null) {
+        try {
+          const cacheKey = `mocktests_cache_${sId || 'guest'}_${categoryParam || 'all'}`;
+          sessionStorage.setItem(cacheKey, JSON.stringify({
+            tests: finalTests,
+            testSeries: sortedSeries,
+            enrolledIds: Array.from(alreadyEnrolled)
+          }));
+        } catch { }
       }
     } catch (error) {
       console.error('Error fetching data:', error);
@@ -195,14 +344,10 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
     }
     try {
       const seriesId = series.id || series._id;
-      const res = await fetch(`${API_BASE_URL}/students/${student.id || student._id}/enrolled/${seriesId}?t=${Date.now()}`, {
-        headers: getAuthHeaders()
-      });
-      if (res.ok) {
-        const data = await res.json();
+      const data = await cachedFetch(`${API_BASE_URL}/students/${student.id || student._id}/enrolled/${seriesId}`, 20000);
+      if (data) {
         setIsEnrolled(data.enrolled || false);
         setEnrollmentStatus(data.status || (data.isExpired ? 'expired' : (data.enrolled ? 'active' : 'not_enrolled')));
-        // Keep enrolledSeriesIds in sync
         if (data.enrolled) {
           setEnrolledSeriesIds(prev => new Set([...prev, String(seriesId)]));
         }
@@ -221,6 +366,7 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
     }
     setActiveSeries(series);
     const seriesId = String(series.id || series._id);
+    activeSeriesIdRef.current = seriesId;
     // Agar embedded mode hai (categoryFilter prop diya hai), navigate mat karo
     // Sirf state update karo — component wahi rahega, detail view in-place khulega
     if (updateUrl && !categoryFilter) {
@@ -243,7 +389,42 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
       setEnrollmentStatus(series.isExpired ? 'expired' : (preEnrolled ? 'active' : 'not_enrolled'));
     }
     setCurrentView('tests');
-    
+
+    const currentSeriesTests = getSeriesTests(series);
+    const expectedCount = Number(series.totalTests) || 0;
+    if (currentSeriesTests.length === 0 || (expectedCount > 0 && currentSeriesTests.length < expectedCount)) {
+      setSeriesTestsLoading(true);
+      cachedFetch(`${API_BASE_URL}/tests?seriesId=${encodeURIComponent(seriesId)}`, 25000)
+        .then((seriesTestsData) => {
+          if (Array.isArray(seriesTestsData) && seriesTestsData.length > 0) {
+            const extracted = extractFinalTests(seriesTestsData).sort(sortByOrderDesc);
+            if (extracted.length > 0) {
+              setSeriesTestsMap(prev => ({ ...prev, [seriesId]: extracted }));
+              setTests(prev => {
+                const map = new Map<string, any>();
+                prev.forEach((t: any) => {
+                  const tid = String(t.id || t._id || '');
+                  if (tid) map.set(tid, t);
+                });
+                extracted.forEach((t: any) => {
+                  const tid = String(t.id || t._id || '');
+                  if (tid) map.set(tid, t);
+                });
+                return Array.from(map.values()).sort(sortByOrderDesc);
+              });
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (activeSeriesIdRef.current === seriesId) {
+            setSeriesTestsLoading(false);
+          }
+        });
+    } else {
+      setSeriesTestsLoading(false);
+    }
+
     // Refresh status from server to be sure
     await checkEnrollment(series);
   };
@@ -264,6 +445,11 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
 
       if (res.ok) {
         setIsEnrolled(true);
+        setEnrollmentStatus('active');
+        setEnrolledSeriesIds(prev => new Set([...prev, String(seriesId)]));
+        invalidateCache('/enrolled/');
+        invalidateCache('/courses');
+        invalidateCache('/test-series');
         alert('Enrolled successfully!');
       }
     } catch (e) {
@@ -316,8 +502,10 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
 
   const handleBack = () => {
     if (currentView === 'tests') {
+      activeSeriesIdRef.current = null;
       setCurrentView('series');
       setActiveSeries(null);
+      setSeriesTestsLoading(false);
     } else {
       if (propOnBack) {
         propOnBack();
@@ -342,24 +530,47 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
 
   const getSeriesTests = (series: any) => {
     if (!series) return [];
-    const seriesId = String(series.id || series._id);
-    const matched = tests.filter(t => {
-      const tId = String(t.id || t._id);
-      if (tId === seriesId && t.isSeries) return false;
-      return (
-        String(t.testSeriesId || '') === seriesId ||
-        String(t.seriesId || '') === seriesId ||
-        String(t.courseId || '') === seriesId ||
-        (Array.isArray(t.courseIds) && t.courseIds.map(String).includes(seriesId)) ||
-        (Array.isArray(t.testSeries) && t.testSeries.map(String).includes(seriesId)) ||
-        (Array.isArray(series.testIds) && series.testIds.map(String).includes(tId)) ||
-        (Array.isArray(series.tests) && series.tests.some((st: any) => String(st.id || st._id) === tId))
-      );
+    const seriesIds = new Set(
+      [series.id, series._id, series.slug].filter(Boolean).map(String)
+    );
+    const explicitTestIds = new Set<string>();
+    if (Array.isArray(series.testIds)) {
+      series.testIds.forEach((tid: any) => tid && explicitTestIds.add(String(tid)));
+    }
+    if (Array.isArray(series.tests)) {
+      series.tests.forEach((st: any) => {
+        const tid = typeof st === 'string' ? st : (st?.id || st?._id);
+        if (tid) explicitTestIds.add(String(tid));
+      });
+    }
+
+    const matchedMap = new Map<string, any>();
+    tests.forEach(t => {
+      const tId = String(t.id || t._id || '');
+      if (seriesIds.has(tId) && (t.isSeries === true || t.isSeries === 'true')) return;
+      const isMatch =
+        (t.testSeriesId && seriesIds.has(String(t.testSeriesId))) ||
+        (t.seriesId && seriesIds.has(String(t.seriesId))) ||
+        (t.courseId && seriesIds.has(String(t.courseId))) ||
+        (Array.isArray(t.courseIds) && t.courseIds.some((cid: any) => seriesIds.has(String(cid)))) ||
+        (Array.isArray(t.testSeries) && t.testSeries.some((tsId: any) => seriesIds.has(String(tsId)))) ||
+        (tId && explicitTestIds.has(tId));
+      if (isMatch && tId) matchedMap.set(tId, t);
     });
 
-    if (matched.length > 0) return matched;
+    seriesIds.forEach(sid => {
+      const directList = seriesTestsMap[sid];
+      if (Array.isArray(directList)) {
+        directList.forEach(t => {
+          const tId = String(t.id || t._id || '');
+          if (tId && !matchedMap.has(tId)) matchedMap.set(tId, t);
+        });
+      }
+    });
+
+    if (matchedMap.size > 0) return Array.from(matchedMap.values()).sort(sortByOrderDesc);
     if (Array.isArray(series.tests) && series.tests.length > 0 && typeof series.tests[0] === 'object') {
-      return series.tests;
+      return series.tests.filter((st: any) => !st?.isSeries);
     }
     return [];
   };
@@ -380,7 +591,11 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
               {currentView === 'series' ? (categoryTitle || 'Test Series') : (activeSeries?.title || activeSeries?.name || 'Tests')}
             </h1>
             <p className="text-xs text-white/60 mt-1 font-medium">
-              {currentView === 'series' ? `${testSeries.length} series available` : `${getSeriesTests(activeSeries).length} tests in this series`}
+              {currentView === 'series'
+                ? `${testSeries.length} series available`
+                : seriesTestsLoading && getSeriesTests(activeSeries).length === 0
+                  ? 'Loading tests...'
+                  : `${getSeriesTests(activeSeries).length} tests in this series`}
             </p>
           </div>
           <div className="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center">
@@ -421,7 +636,7 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
                       <span className="material-symbols-rounded text-[12px]">lock_clock</span>
                       Expired
                     </span>
-                  ) : series.isDirect ? (
+                  ) : (series.isDirect || series.isEnrolled || enrolledSeriesIds.has(String(series.id || '')) || enrolledSeriesIds.has(String(series._id || ''))) ? (
                     <span className="text-[11px] font-black text-green-600 bg-green-50 px-2 py-0.5 rounded-lg">✓ Open</span>
                   ) : series.isIncluded ? (
                     <span className="text-[11px] font-black text-blue-600 bg-blue-50 px-2 py-0.5 rounded-lg">✓ Included</span>
@@ -488,7 +703,11 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
 
             {/* Tests inside this series listed one by one */}
             <div className="space-y-4">
-              {getSeriesTests(activeSeries).length > 0 ? (
+              {seriesTestsLoading && getSeriesTests(activeSeries).length === 0 ? (
+                Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="skeleton h-36 w-full" style={{ animationDelay: `${i * 0.15}s` }}></div>
+                ))
+              ) : getSeriesTests(activeSeries).length > 0 ? (
                 getSeriesTests(activeSeries).map((test: any, tIdx: number) => {
                   const status = getTestStatus(test);
                   const badge = getStatusBadge(status);
@@ -522,6 +741,8 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
                       </div>
                       {canAttempt ? (
                         <button
+                          onMouseEnter={preloadTestTaking}
+                          onTouchStart={preloadTestTaking}
                           onClick={() => {
                             if (status === 'expired') {
                               toast.error('This test has expired.');

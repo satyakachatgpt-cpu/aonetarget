@@ -40,7 +40,7 @@ router.get('/v2/upload/presigned-url', authMiddleware, async (req, res) => {
 // ─────────────────────────────────
 // POST /api/upload (CKEditor 4 Direct Image Upload with Cloudinary & disk fallback)
 // ─────────────────────────────────
-router.post('/upload', (req, res, next) => {
+router.post('/upload', authMiddleware, uploadLimiter, (req, res, next) => {
   uploadImage.any()(req, res, (err) => {
     if (err) {
       console.error('CKEditor Multer Error:', err);
@@ -76,11 +76,15 @@ router.post('/upload', (req, res, next) => {
       imageUrl = `/uploads/news_images/${fileName}`;
     }
 
-    // Support CKEditor 4 iframe callback
+    // Support CKEditor 4 iframe callback (sanitized against reflected XSS)
     if (req.query.CKEditorFuncNum) {
+      const safeFuncNum = String(req.query.CKEditorFuncNum).replace(/\D/g, '');
+      if (!safeFuncNum) {
+        return res.status(400).json({ uploaded: 0, error: { message: 'Invalid CKEditorFuncNum' } });
+      }
       return res.send(`
         <script type="text/javascript">
-          window.parent.CKEDITOR.tools.callFunction(${req.query.CKEditorFuncNum}, "${imageUrl}", "");
+          window.parent.CKEDITOR.tools.callFunction(${safeFuncNum}, ${JSON.stringify(imageUrl)}, "");
         </script>
       `);
     }

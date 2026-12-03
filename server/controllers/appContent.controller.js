@@ -99,10 +99,29 @@ export const reorderBanners = async (req, res) => {
 // News Controllers
 export const getNews = async (req, res) => {
   try {
-    const cached = getCache('news:all');
+    const isSummary = req.query.summary === '1' || req.query.summary === 'true';
+    const isPublished = req.query.published === '1' || req.query.published === 'true';
+    const rawLimit = parseInt(req.query.limit, 10);
+    const limitNum = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 0;
+    const cacheKey = (!isSummary && !isPublished && !limitNum)
+      ? 'news:all'
+      : `news:list:${isSummary ? 'summary' : 'full'}:${isPublished ? 'published' : 'all'}:${limitNum || 'all'}`;
+
+    const cached = getCache(cacheKey);
     if (cached) return res.json(cached);
-    const news = await db.collection('news').find({}).sort({ createdAt: -1 }).toArray();
-    setCache('news:all', news, 60);
+
+    const filter = isPublished ? { status: { $ne: 'draft' } } : {};
+    let cursor = db.collection('news').find(filter);
+    if (isSummary) {
+      cursor = cursor.project({ content: 0 });
+    }
+    cursor = cursor.sort({ createdAt: -1 });
+    if (limitNum > 0) {
+      cursor = cursor.limit(limitNum);
+    }
+
+    const news = await cursor.toArray();
+    setCache(cacheKey, news, 60);
     res.json(news);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch news' });
@@ -112,6 +131,7 @@ export const getNews = async (req, res) => {
 export const createNews = async (req, res) => {
   try {
     clearCachePattern('news');
+    clearCachePattern('blog:item:');
     const result = await db.collection('news').insertOne({ ...req.body, createdAt: new Date() });
     res.status(201).json({ _id: result.insertedId, ...req.body });
   } catch (error) {
@@ -122,6 +142,7 @@ export const createNews = async (req, res) => {
 export const updateNews = async (req, res) => {
   try {
     clearCachePattern('news');
+    clearCachePattern('blog:item:');
     const { _id, ...updateData } = req.body;
     const result = await db.collection('news').updateOne({ id: req.params.id }, { $set: updateData });
     if (result.matchedCount === 0) return res.status(404).json({ error: 'News not found' });
@@ -134,6 +155,7 @@ export const updateNews = async (req, res) => {
 export const deleteNews = async (req, res) => {
   try {
     clearCachePattern('news');
+    clearCachePattern('blog:item:');
     const result = await db.collection('news').deleteOne({ id: req.params.id });
     if (result.deletedCount === 0) return res.status(404).json({ error: 'News not found' });
     res.json({ success: true, message: 'News deleted' });
@@ -696,15 +718,62 @@ export const reorderInstructions = async (req, res) => {
 // Blog Controllers
 export const getBlogPosts = async (req, res) => {
   try {
-    const posts = await db.collection('blog').find({}).sort({ createdAt: -1 }).toArray();
+    const isSummary = req.query.summary === '1' || req.query.summary === 'true';
+    const isPublished = req.query.published === '1' || req.query.published === 'true';
+    const rawLimit = parseInt(req.query.limit, 10);
+    const limitNum = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 0;
+    const cacheKey = `blog:list:${isSummary ? 'summary' : 'full'}:${isPublished ? 'published' : 'all'}:${limitNum || 'all'}`;
+
+    const cached = getCache(cacheKey);
+    if (cached) return res.json(cached);
+
+    const filter = isPublished ? { status: { $ne: 'draft' } } : {};
+    let cursor = db.collection('blog').find(filter);
+    if (isSummary) {
+      cursor = cursor.project({ content: 0 });
+    }
+    cursor = cursor.sort({ createdAt: -1 });
+    if (limitNum > 0) {
+      cursor = cursor.limit(limitNum);
+    }
+
+    const posts = await cursor.toArray();
+    setCache(cacheKey, posts, 60);
     res.json(posts);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch blog posts' });
   }
 };
 
+export const getBlogPostById = async (req, res) => {
+  try {
+    const id = req.params.id;
+    const cacheKey = `blog:item:${id}`;
+    const cached = getCache(cacheKey);
+    if (cached) return res.json(cached);
+
+    const conditions = [{ id: id }, { _id: id }];
+    if (ObjectId.isValid(id)) {
+      conditions.push({ _id: new ObjectId(id) });
+    }
+    const query = { $or: conditions };
+
+    let post = await db.collection('blog').findOne(query);
+    if (!post) {
+      post = await db.collection('news').findOne(query);
+    }
+    if (!post) return res.status(404).json({ error: 'Blog post not found' });
+
+    setCache(cacheKey, post, 60);
+    res.json(post);
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to fetch blog post' });
+  }
+};
+
 export const createBlogPost = async (req, res) => {
   try {
+    clearCachePattern('blog');
     const result = await db.collection('blog').insertOne({
       ...req.body,
       createdAt: new Date(),
@@ -718,6 +787,7 @@ export const createBlogPost = async (req, res) => {
 
 export const updateBlogPost = async (req, res) => {
   try {
+    clearCachePattern('blog');
     const { _id, ...updateData } = req.body;
     const result = await db.collection('blog').updateOne(
       { id: req.params.id },
@@ -732,6 +802,7 @@ export const updateBlogPost = async (req, res) => {
 
 export const deleteBlogPost = async (req, res) => {
   try {
+    clearCachePattern('blog');
     const result = await db.collection('blog').deleteOne({ id: req.params.id });
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Blog post not found' });
     res.json({ success: true, message: 'Blog post deleted' });

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import DOMPurify from 'dompurify';
 import { useDebounce } from '../hooks/useDebounce';
 import { useNavigate } from 'react-router-dom';
-import { coursesAPI, blogAPI, newsAPI, categoriesAPI, bannersAPI, testsAPI, testSeriesAPI, liveVideosAPI, quickLinksAPI, API_BASE_URL, cachedFetch } from '../services/apiClient';
+import { coursesAPI, blogAPI, newsAPI, categoriesAPI, bannersAPI, testsAPI, testSeriesAPI, liveVideosAPI, quickLinksAPI, API_BASE_URL, cachedFetch, apiCache } from '../services/apiClient';
 import StudentSidebar from '../components/StudentSidebar';
 import { useAuthStore } from '../store/authStore';
 import { Course, Student } from '../types';
@@ -170,11 +170,39 @@ const Home: React.FC = () => {
   const [allNews, setAllNews] = useState<any[]>(() => {
     try {
       const cached = sessionStorage.getItem('home_news_cache');
-      return cached ? JSON.parse(cached) : [];
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      const memCached =
+        apiCache[`${API_BASE_URL}/blog?summary=1&limit=20&published=1`]?.data ||
+        apiCache[`${API_BASE_URL}/blog?summary=1&limit=20`]?.data ||
+        apiCache[`${API_BASE_URL}/blog`]?.data ||
+        apiCache[`${API_BASE_URL}/news?summary=1&limit=20&published=1`]?.data ||
+        apiCache[`${API_BASE_URL}/news?summary=1&limit=20`]?.data ||
+        apiCache[`${API_BASE_URL}/news`]?.data;
+      if (Array.isArray(memCached) && memCached.length > 0) {
+        return memCached
+          .filter((n: any) => (n.status === 'published' || n.status === 'active' || n.isActive !== false) && n.status !== 'draft')
+          .slice(0, 8)
+          .map((n: any) => ({ ...n, thumbnail: getImageUrl(n.thumbnail || n.imageUrl || n.image) }));
+      }
+      return [];
     } catch { return []; }
   });
   const [newsLoading, setNewsLoading] = useState(() => {
-    return !sessionStorage.getItem('home_news_cache');
+    try {
+      const cached = sessionStorage.getItem('home_news_cache');
+      if (cached && JSON.parse(cached)?.length > 0) return false;
+      const memCached =
+        apiCache[`${API_BASE_URL}/blog?summary=1&limit=20&published=1`]?.data ||
+        apiCache[`${API_BASE_URL}/blog?summary=1&limit=20`]?.data ||
+        apiCache[`${API_BASE_URL}/blog`]?.data ||
+        apiCache[`${API_BASE_URL}/news?summary=1&limit=20&published=1`]?.data ||
+        apiCache[`${API_BASE_URL}/news?summary=1&limit=20`]?.data ||
+        apiCache[`${API_BASE_URL}/news`]?.data;
+      return !(Array.isArray(memCached) && memCached.length > 0);
+    } catch { return true; }
   });
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   // Hide content initially if returning from a news article, to avoid top-flash
@@ -308,6 +336,8 @@ const Home: React.FC = () => {
     }
   }, [categories, debouncedSearchQuery]);
 
+  const studentId = student?.id || student?._id || '';
+
   useEffect(() => {
     const fetchCourses = async () => {
       try {
@@ -376,13 +406,13 @@ const Home: React.FC = () => {
 
     const fetchNews = async () => {
       try {
-        setNewsLoading(true);
-        // Try fetching from blogAPI (primary for News section)
-        let newsData = await blogAPI.getAll().catch(() => []);
+        // Fetch lightweight summary list (no heavy HTML content) so cold load is fast,
+        // and never block already-hydrated cached news behind a skeleton.
+        let newsData = await blogAPI.getSummary(20, true).catch(() => []);
 
-        // Fallback or merge with newsAPI if empty
+        // Fallback to newsAPI if empty
         if (!Array.isArray(newsData) || newsData.length === 0) {
-          const alternativeNews = await newsAPI.getAll().catch(() => []);
+          const alternativeNews = await newsAPI.getSummary(20, true).catch(() => []);
           newsData = alternativeNews;
         }
 
@@ -433,50 +463,6 @@ const Home: React.FC = () => {
       }
     };
 
-    const fetchLiveClasses = async () => {
-      try {
-        let data = [];
-        const studentId = student?.id || student?._id;
-        if (isAuthenticated && studentId) {
-          data = await liveVideosAPI.getByStudentId(studentId);
-        } else {
-          data = [];
-        }
-        
-        // Sort by scheduled time or creation time descending (Latest first)
-        const sorted = (Array.isArray(data) ? data : []).sort((a: any, b: any) => {
-          const getT = (item: any) => {
-            const date = item.scheduledAt || item.scheduledTime || item.startTime || item.createdAt || item.createdDate || 0;
-            return new Date(date).getTime();
-          };
-          return getT(b) - getT(a);
-        });
-        
-        setLiveClasses(sorted);
-      } catch (error) {
-        console.error('Failed to fetch live classes:', error);
-      }
-    };
-
-    const fetchTestSeries = async () => {
-      try {
-        const sId = student?.id || student?._id;
-        const data = await testSeriesAPI.getAll({ studentId: sId });
-        const list = Array.isArray(data) ? data : [];
-        
-        // Sort by sortBy DESC
-        list.sort((a: any, b: any) => {
-          const sortA = parseFloat(String(a.sortBy || "0")) || 0;
-          const sortB = parseFloat(String(b.sortBy || "0")) || 0;
-          if (sortB !== sortA) return sortB - sortA;
-          return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime() || 
-                 String(b._id || b.id).localeCompare(String(a._id || a.id));
-        });
-
-        setTestSeries(list);
-      } catch (error) { /* Silent fail */ }
-    };
-
     const fetchExamDocs = async () => {
       try {
         const data = await cachedFetch(`${API_BASE_URL}/exam-documents`);
@@ -505,15 +491,12 @@ const Home: React.FC = () => {
       }
     };
 
-    const fetchAll = async () => {
-      // Parallelize independent fetches to speed up initial load
+    const fetchCatalog = async () => {
       try {
         await Promise.all([
           fetchCourses(),
           fetchCategories(),
           fetchBanners(),
-          fetchLiveClasses(),
-          fetchTestSeries(),
           fetchExamDocs(),
           fetchQuickLinks(),
           fetchNews()
@@ -523,22 +506,69 @@ const Home: React.FC = () => {
       }
     };
 
-    fetchAll();
+    fetchCatalog();
 
-    const handleContentUpdate = () => {
-      fetchAll();
+    window.addEventListener('app:content-updated', fetchCatalog);
+    return () => {
+      window.removeEventListener('app:content-updated', fetchCatalog);
+    };
+  }, []);
+
+  useEffect(() => {
+    const fetchLiveClasses = async () => {
+      try {
+        let data = [];
+        if (isAuthenticated && studentId) {
+          data = await liveVideosAPI.getByStudentId(studentId);
+        } else {
+          data = [];
+        }
+
+        const sorted = (Array.isArray(data) ? data : []).sort((a: any, b: any) => {
+          const getT = (item: any) => {
+            const date = item.scheduledAt || item.scheduledTime || item.startTime || item.createdAt || item.createdDate || 0;
+            return new Date(date).getTime();
+          };
+          return getT(b) - getT(a);
+        });
+
+        setLiveClasses(sorted);
+      } catch (error) {
+        console.error('Failed to fetch live classes:', error);
+      }
     };
 
-    window.addEventListener('app:content-updated', handleContentUpdate);
-    window.addEventListener('app:live-status-changed', handleContentUpdate);
-    window.addEventListener('focus', fetchAll);
+    const fetchTestSeries = async () => {
+      try {
+        const data = await testSeriesAPI.getAll({ studentId: studentId || undefined });
+        const list = Array.isArray(data) ? data : [];
+
+        list.sort((a: any, b: any) => {
+          const sortA = parseFloat(String(a.sortBy || "0")) || 0;
+          const sortB = parseFloat(String(b.sortBy || "0")) || 0;
+          if (sortB !== sortA) return sortB - sortA;
+          return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime() ||
+                 String(b._id || b.id).localeCompare(String(a._id || a.id));
+        });
+
+        setTestSeries(list);
+      } catch (error) { /* Silent fail */ }
+    };
+
+    const fetchStudentFeeds = () => {
+      Promise.all([fetchLiveClasses(), fetchTestSeries()]).catch(() => {});
+    };
+
+    fetchStudentFeeds();
+
+    window.addEventListener('app:content-updated', fetchStudentFeeds);
+    window.addEventListener('app:live-status-changed', fetchStudentFeeds);
 
     return () => {
-      window.removeEventListener('app:content-updated', handleContentUpdate);
-      window.removeEventListener('app:live-status-changed', handleContentUpdate);
-      window.removeEventListener('focus', fetchAll);
+      window.removeEventListener('app:content-updated', fetchStudentFeeds);
+      window.removeEventListener('app:live-status-changed', fetchStudentFeeds);
     };
-  }, [isAuthenticated, student]);
+  }, [isAuthenticated, studentId]);
 
   const dismissNewsModal = () => {
     if (newsModal) {

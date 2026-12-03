@@ -20,6 +20,7 @@ interface AuthState {
 
 let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
 let tokenRefreshTimeout: ReturnType<typeof setTimeout> | null = null;
+let lastHeartbeatAt = 0;
 
 const _cached = (() => {
     try {
@@ -243,10 +244,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         };
 
         doHeartbeat();
+        lastHeartbeatAt = Date.now();
         heartbeatInterval = setInterval(() => {
             if (typeof document !== 'undefined' && document.hidden) return;
+            lastHeartbeatAt = Date.now();
             doHeartbeat();
-        }, 30000);
+        }, 90000);
 
         if (typeof window !== 'undefined' && !(window as any).__heartbeat_listeners__) {
             (window as any).__heartbeat_listeners__ = true;
@@ -255,7 +258,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
                     window.location.hash.startsWith('#/admin') || 
                     window.location.pathname.startsWith('/admin')
                 );
-                if (!isCurrentPageAdmin && get().isAuthenticated) {
+                if (!isCurrentPageAdmin && get().isAuthenticated && Date.now() - lastHeartbeatAt >= 30000) {
+                    lastHeartbeatAt = Date.now();
                     doHeartbeat();
                 }
             });

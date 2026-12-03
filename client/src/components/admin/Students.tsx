@@ -130,9 +130,8 @@ const Students: React.FC<Props> = ({ showToast, initialStatus = 'all', viewMode 
     setSortConfig({ key, direction });
   };
 
-  // Load data on mount
+  // Load courses & outside-click listener on mount
   useEffect(() => {
-    loadStudents();
     loadCourses();
 
     const handleClickOutside = () => setActiveMenuId(null);
@@ -164,7 +163,6 @@ const Students: React.FC<Props> = ({ showToast, initialStatus = 'all', viewMode 
     setCustomStartDate('');
     setCustomEndDate('');
     setCurrentPage(1);
-    loadStudents();
   }, [initialStatus, viewMode]);
 
   const loadCourses = async () => {
@@ -186,9 +184,17 @@ const Students: React.FC<Props> = ({ showToast, initialStatus = 'all', viewMode 
   const filteredStudents = useMemo(() => {
     let filtered = students;
 
-    // Backend now handles all filters: search, status, payment, date, and device guard.
-    // Frontend only handles sorting and provides data for pagination.
-    
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      filtered = filtered.filter(s =>
+        String(s.name || '').toLowerCase().includes(q) ||
+        String(s.phone || '').toLowerCase().includes(q) ||
+        String(s.email || '').toLowerCase().includes(q) ||
+        String(s.id || '').toLowerCase().includes(q) ||
+        String((s as any).userId || '').toLowerCase().includes(q)
+      );
+    }
+
     if (sortConfig) {
       filtered = [...filtered].sort((a, b) => {
         const aVal = a[sortConfig.key];
@@ -200,7 +206,7 @@ const Students: React.FC<Props> = ({ showToast, initialStatus = 'all', viewMode 
     }
 
     return filtered;
-  }, [students, deviceFilter, sortConfig]);
+  }, [students, searchQuery, deviceFilter, sortConfig]);
 
   // Reset to page 1 when filters change
   useEffect(() => {
@@ -220,7 +226,10 @@ const Students: React.FC<Props> = ({ showToast, initialStatus = 'all', viewMode 
   const showingStart = totalItems === 0 ? 0 : startIndex + 1;
   const showingEnd = endIndex;
 
+  const loadRequestIdRef = React.useRef(0);
+
   const loadStudents = async () => {
+    const reqId = ++loadRequestIdRef.current;
     try {
       setLoading(true);
       const params: any = { limit: 1000 };
@@ -238,14 +247,18 @@ const Students: React.FC<Props> = ({ showToast, initialStatus = 'all', viewMode 
       }
 
       const data = await studentsAPI.getAll(params);
+      if (reqId !== loadRequestIdRef.current) return;
       setStudents(Array.isArray(data) ? data : []);
     } catch (error) {
+      if (reqId !== loadRequestIdRef.current) return;
       const errorMsg = error instanceof Error ? error.message : String(error);
       console.error('Failed to load students:', errorMsg);
       showToast(`Failed to load students: ${errorMsg}`, 'error');
       setStudents([]);
     } finally {
-      setLoading(false);
+      if (reqId === loadRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 

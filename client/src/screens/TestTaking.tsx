@@ -55,6 +55,7 @@ const TestTaking: React.FC = () => {
   const [leaderboard, setLeaderboard] = useState<any[]>([]);
   const [fetchingLeaderboard, setFetchingLeaderboard] = useState(false);
   const [viewMode, setViewMode] = useState<'summary' | 'solutions'>('summary');
+  const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     // Reset session state when changing tests
@@ -70,6 +71,8 @@ const TestTaking: React.FC = () => {
     setReportModal(null);
     setHasAcceptedTerms(false);
     setActiveSectionId(null);
+    setViewMode('summary');
+    setExpandedSolutions({});
     targetEndTimeRef.current = 0;
 
     const storedStudent = localStorage.getItem('studentData');
@@ -117,27 +120,35 @@ const TestTaking: React.FC = () => {
 
       setTest(testData);
 
-      // Build a map of correctAnswer from saved questionResults in DB
-      // (Server strips correctAnswer from live question API for students to prevent cheating,
-      //  but it IS saved in the result's questionResults for review purposes)
-      const correctAnswerMap: Record<string, string> = {};
+      // Build a map of correctAnswer & solution from saved questionResults in DB
+      // (Server strips correctAnswer & solution from live question API for students to prevent cheating,
+      //  but they ARE saved in the result's questionResults for review purposes)
+      const reviewMap: Record<string, { correctAnswer?: string; solution?: any; explanation?: string; solutionImage?: string | null }> = {};
       if (Array.isArray(resultData.questionResults)) {
         resultData.questionResults.forEach((qr: any) => {
-          if (qr.questionId && qr.correctAnswer) {
-            correctAnswerMap[String(qr.questionId)] = qr.correctAnswer;
+          if (qr.questionId) {
+            reviewMap[String(qr.questionId)] = {
+              correctAnswer: qr.correctAnswer,
+              solution: qr.solution,
+              explanation: qr.explanation,
+              solutionImage: qr.solutionImage
+            };
           }
         });
       }
 
       const q = (Array.isArray(testData.questions) ? testData.questions : []).map((qn: any, index: number) => {
         const qOriginalId = String(qn.id || qn._id || 'q');
-        // Try to get correctAnswer from saved result first, then fallback to question fields
-        const savedCorrect = correctAnswerMap[qOriginalId] || '';
+        const savedReview = reviewMap[qOriginalId];
+        const savedCorrect = savedReview?.correctAnswer || '';
         const fieldCorrect = (qn.correctAnswer || qn.correct_answer || qn.answer || qn['Correct Answer'] || qn.correctOption || '').toString().toUpperCase();
         return {
           ...qn,
           id: `${qOriginalId}_idx_${index}`,
-          correctAnswer: savedCorrect || fieldCorrect
+          correctAnswer: savedCorrect || fieldCorrect,
+          solution: savedReview?.solution ?? qn.solution,
+          explanation: savedReview?.explanation ?? qn.explanation,
+          solutionImage: savedReview?.solutionImage ?? qn.solutionImage
         };
       });
       setQuestions(q);
@@ -300,21 +311,32 @@ const TestTaking: React.FC = () => {
       const resultData = await res.json();
       setResult(resultData);
 
-      // Restore correct answers from the submission result into the questions state
+      // Restore correct answers & solutions from the submission result into the questions state
       // so they display immediately in the Answer Review panel
       if (Array.isArray(resultData.questionResults)) {
-        const correctAnswerMap: Record<string, string> = {};
+        const reviewMap: Record<string, { correctAnswer?: string; solution?: any; explanation?: string; solutionImage?: string | null }> = {};
         resultData.questionResults.forEach((qr: any) => {
-          if (qr.questionId && qr.correctAnswer) {
-            correctAnswerMap[String(qr.questionId)] = qr.correctAnswer;
+          if (qr.questionId) {
+            reviewMap[String(qr.questionId)] = {
+              correctAnswer: qr.correctAnswer,
+              solution: qr.solution,
+              explanation: qr.explanation,
+              solutionImage: qr.solutionImage
+            };
           }
         });
 
         setQuestions(prevQuestions => prevQuestions.map(qn => {
           const qOriginalId = String(qn.id).split('_idx_')[0];
-          const savedCorrect = correctAnswerMap[qOriginalId];
-          if (savedCorrect) {
-            return { ...qn, correctAnswer: savedCorrect };
+          const savedReview = reviewMap[qOriginalId];
+          if (savedReview) {
+            return {
+              ...qn,
+              correctAnswer: savedReview.correctAnswer || qn.correctAnswer,
+              solution: savedReview.solution ?? qn.solution,
+              explanation: savedReview.explanation ?? qn.explanation,
+              solutionImage: savedReview.solutionImage ?? qn.solutionImage
+            };
           }
           return qn;
         }));
@@ -430,24 +452,17 @@ const TestTaking: React.FC = () => {
   const handleResultBack = useCallback(() => {
     if (isNavigatingAwayRef.current) return;
     isNavigatingAwayRef.current = true;
+    // Safety reset so a failed/cancelled navigation never permanently locks the Back button
+    setTimeout(() => {
+      isNavigatingAwayRef.current = false;
+    }, 500);
 
     const origin = locationStateRef.current?.from;
     const seriesId = launchedSeriesId || locationStateRef.current?.seriesId;
-    const fallbackTarget = origin || (seriesId ? `/mock-tests?seriesId=${seriesId}` : '/mock-tests');
+    const safeOrigin = typeof origin === 'string' && !origin.startsWith('/test/') ? origin : '';
+    const fallbackTarget = safeOrigin || (seriesId ? `/mock-tests?seriesId=${seriesId}` : '/mock-tests');
 
-    // How many steps to unwind out of /test/:testId
-    const stepsToUnwind = guardPushedRef.current ? -2 : -1;
     guardPushedRef.current = false;
-
-    // Try to unwind the browser history so /test/... is completely removed from the stack
-    if (window.history.length > 2) {
-      try {
-        window.history.go(stepsToUnwind);
-        return;
-      } catch (e) {
-        // Fallback below
-      }
-    }
     navigate(fallbackTarget, { replace: true });
   }, [launchedSeriesId, navigate]);
 
@@ -456,15 +471,7 @@ const TestTaking: React.FC = () => {
     if (!submitted) return;
 
     const handleResultPopState = () => {
-      if (guardPushedRef.current) {
-        guardPushedRef.current = false;
-        if (window.history.length > 1) {
-          try {
-            window.history.go(-1);
-            return;
-          } catch (e) { }
-        }
-      }
+      guardPushedRef.current = false;
       handleResultBack();
     };
 
@@ -863,38 +870,184 @@ const TestTaking: React.FC = () => {
                   <h3 className="font-bold text-sm mb-3 text-gray-700">Answer Review</h3>
                   <div className="space-y-3">
                     {questions.map((q, idx) => {
-                      const studentAns = answers[q.id] || answers[String(q.id).split('_idx_')[0]] || null;
-                      const correctAns = q.correctAnswer;
-                      const isCorrect = studentAns ? studentAns.toString().toUpperCase() === correctAns.toString().toUpperCase() : false;
+                      const studentAnsRaw = answers[q.id] || answers[String(q.id).split('_idx_')[0]] || null;
+                      const studentAns = studentAnsRaw ? studentAnsRaw.toString().toUpperCase().trim() : null;
+                      const correctAns = (q.correctAnswer || '').toString().toUpperCase().trim();
+                      const isCorrect = studentAns && correctAns ? studentAns === correctAns : false;
+
+                      const reviewOptions = [
+                        { key: 'A', value: q.optionA || q.displayOptions?.[0]?.text || q.options?.[0]?.text, image: q.optionAImage || q.displayOptions?.[0]?.image || q.options?.[0]?.image },
+                        { key: 'B', value: q.optionB || q.displayOptions?.[1]?.text || q.options?.[1]?.text, image: q.optionBImage || q.displayOptions?.[1]?.image || q.options?.[1]?.image },
+                        { key: 'C', value: q.optionC || q.displayOptions?.[2]?.text || q.options?.[2]?.text, image: q.optionCImage || q.displayOptions?.[2]?.image || q.options?.[2]?.image },
+                        { key: 'D', value: q.optionD || q.displayOptions?.[3]?.text || q.options?.[3]?.text, image: q.optionDImage || q.displayOptions?.[3]?.image || q.options?.[3]?.image },
+                      ].filter(opt => opt.value || opt.image);
+
+                      const solObj = q.solution && typeof q.solution === 'object' ? q.solution : null;
+                      const solHeading = solObj?.heading || 'Solution';
+                      const solText =
+                        solObj?.text ||
+                        (typeof q.solution === 'string' ? q.solution : '') ||
+                        q.explanation ||
+                        q.solutionEn ||
+                        q.solutionHi ||
+                        q.fullSolution ||
+                        q.questionSolution ||
+                        q.detailed_solution ||
+                        '';
+                      const solImages: string[] = Array.from(new Set([
+                        ...(Array.isArray(solObj?.images) ? solObj.images.filter(Boolean) : []),
+                        ...(q.solutionImage ? [q.solutionImage] : [])
+                      ]));
+                      const hasSolText = Boolean(
+                        solText &&
+                        (/<img\b/i.test(solText) || solText.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim())
+                      );
+                      const hasSolution = Boolean(hasSolText || solImages.length > 0);
+                      const isSolutionOpen = Boolean(expandedSolutions[q.id]);
+
                       return (
-                        <div key={q.id} className={`p-3 rounded-lg border ${studentAns ? (isCorrect ? 'border-green-200 bg-green-50' : 'border-red-200 bg-red-50') : 'border-gray-200 bg-gray-50'}`}>
-                          <div className="text-xs font-semibold text-gray-700">
-                            Q{idx + 1}. {renderQuestionText(q.questionEn || q.question || q.text)}
-                            {q.questionHi && (
-                              <div className="mt-1 text-gray-500 font-medium">
-                                {renderQuestionText(q.questionHi)}
-                              </div>
-                            )}
+                        <div key={q.id} className={`p-3.5 rounded-xl border ${studentAns ? (isCorrect ? 'border-green-200 bg-green-50/40' : 'border-red-200 bg-red-50/40') : 'border-gray-200 bg-gray-50/60'}`}>
+                          <div className="flex items-start justify-between gap-2 mb-2.5">
+                            <div className="text-xs font-bold text-gray-800 leading-relaxed flex-1">
+                              Q{idx + 1}. {renderQuestionText(q.questionEn || q.question || q.text)}
+                              {q.questionHi && (
+                                <div className="mt-1 text-gray-500 font-medium">
+                                  {renderQuestionText(q.questionHi)}
+                                </div>
+                              )}
+                            </div>
+                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              studentAns
+                                ? (isCorrect ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700')
+                                : 'bg-gray-200 text-gray-600'
+                            }`}>
+                              {studentAns ? (isCorrect ? 'Correct' : 'Wrong') : 'Skipped'}
+                            </span>
                           </div>
-                          <div className="mt-1 text-[10px]">
-                            {studentAns ? (
-                              <span className={isCorrect ? 'text-green-600' : 'text-[#D32F2F]'}>
-                                Your answer: {studentAns} {isCorrect ? '✓' : `✗ (Correct: ${correctAns})`}
-                              </span>
-                            ) : (
-                              <span className="text-gray-400">Not answered (Correct: {correctAns})</span>
-                            )}
-                          </div>
-                          {q.explanation && (
-                            <p className="text-[10px] text-gray-500 mt-1 italic">{q.explanation}</p>
+
+                          {q.questionImage && (
+                            <img src={getImageUrl(q.questionImage)} alt="Question" className="mb-3 max-w-full rounded-lg border max-h-48 object-contain bg-white" />
                           )}
-                          <button
-                            onClick={() => setReportModal({ isOpen: true, question: q })}
-                            className="mt-2 flex items-center gap-1 text-[10px] text-amber-600 font-bold hover:bg-amber-50 p-1 rounded transition-colors"
-                          >
-                            <span className="material-symbols-rounded text-[14px]">report</span>
-                            Report Issue
-                          </button>
+
+                          {/* 4 Options with Green/Red & Selected Tick */}
+                          {reviewOptions.length > 0 && (
+                            <div className="space-y-2 mt-2">
+                              {reviewOptions.map(opt => {
+                                const isCorrectOpt = correctAns === opt.key;
+                                const isSelectedOpt = studentAns === opt.key;
+
+                                let containerCls = 'border-gray-200 bg-white text-gray-700';
+                                let badgeCls = 'bg-gray-100 text-gray-600';
+
+                                if (isCorrectOpt) {
+                                  containerCls = 'border-green-500 bg-green-50 text-green-900';
+                                  badgeCls = 'bg-green-600 text-white';
+                                } else if (isSelectedOpt) {
+                                  containerCls = 'border-red-500 bg-red-50 text-red-900';
+                                  badgeCls = 'bg-red-600 text-white';
+                                } else if (correctAns) {
+                                  containerCls = 'border-red-300 bg-red-50/70 text-red-900';
+                                  badgeCls = 'bg-red-500 text-white';
+                                }
+
+                                return (
+                                  <div
+                                    key={opt.key}
+                                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-xs transition-colors ${containerCls}`}
+                                  >
+                                    <span className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 mt-0.5 ${badgeCls}`}>
+                                      {opt.key}
+                                    </span>
+                                    <div className="flex-1 min-w-0">
+                                      {opt.value && (
+                                        <div className="leading-snug font-medium">
+                                          {renderQuestionText(opt.value)}
+                                        </div>
+                                      )}
+                                      {opt.image && (
+                                        <img src={getImageUrl(opt.image)} alt={`Option ${opt.key}`} className="mt-1.5 max-h-28 rounded border object-contain bg-white" />
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0 mt-0.5 flex-wrap justify-end">
+                                      {isSelectedOpt && (
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
+                                            isCorrectOpt ? 'bg-green-600 text-white' : 'bg-red-600 text-white'
+                                          }`}
+                                          title="Your selected option"
+                                        >
+                                          <span className="material-symbols-rounded text-[13px]">check</span>
+                                          You selected
+                                        </span>
+                                      )}
+                                      {isCorrectOpt && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-green-600 text-white text-[10px] font-bold">
+                                          Correct
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Collapsible Solution Bar (Text + Images only) */}
+                          <div className="mt-3 pt-2.5 border-t border-gray-200/70 flex flex-wrap items-center justify-between gap-2">
+                            {hasSolution ? (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedSolutions(prev => ({ ...prev, [q.id]: !prev[q.id] }))}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 text-[#1A237E] text-[11px] font-bold hover:bg-indigo-100 transition-colors"
+                              >
+                                <span className="material-symbols-rounded text-[15px]">
+                                  {isSolutionOpen ? 'expand_less' : 'lightbulb'}
+                                </span>
+                                {isSolutionOpen ? 'Hide Solution' : 'View Solution'}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-gray-400 font-medium">No solution added</span>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => setReportModal({ isOpen: true, question: q })}
+                              className="flex items-center gap-1 text-[10px] text-amber-600 font-bold hover:bg-amber-50 px-2 py-1 rounded transition-colors"
+                            >
+                              <span className="material-symbols-rounded text-[14px]">report</span>
+                              Report Issue
+                            </button>
+                          </div>
+
+                          {hasSolution && isSolutionOpen && (
+                            <div className="mt-2.5 p-3 rounded-lg bg-white border border-indigo-100 space-y-2">
+                              <p className="text-[10px] font-black text-indigo-700 uppercase tracking-wider">{solHeading}</p>
+                              {hasSolText && (
+                                /<[a-z][\s\S]*>/i.test(solText) && !/\$[^$]+\$/.test(solText) ? (
+                                  <div
+                                    className="text-xs text-gray-700 leading-relaxed prose prose-sm max-w-none"
+                                    dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(solText) }}
+                                  />
+                                ) : (
+                                  <div className="text-xs text-gray-700 leading-relaxed">
+                                    {renderQuestionText(solText)}
+                                  </div>
+                                )
+                              )}
+                              {solImages.length > 0 && (
+                                <div className="flex flex-wrap gap-2 pt-1">
+                                  {solImages.map((imgUrl, imgIdx) => (
+                                    <img
+                                      key={imgIdx}
+                                      src={getImageUrl(imgUrl)}
+                                      alt={`Solution ${imgIdx + 1}`}
+                                      className="max-h-48 rounded-lg border border-gray-200 object-contain bg-gray-50"
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}

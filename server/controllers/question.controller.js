@@ -1,15 +1,30 @@
 import { db } from '../config/db.js';
 import mongoose from 'mongoose';
 import * as XLSX from 'xlsx';
+import { getCache, setCache, clearCachePattern } from '../utils/memoryCache.js';
 
 const { ObjectId } = mongoose.Types;
+
+const invalidateQuestionCaches = () => {
+  clearCachePattern('questions:');
+  clearCachePattern('test_base:');
+  clearCachePattern('test_questions:');
+};
 
 export const getAllQuestions = async (req, res) => {
   try {
     const filter = {};
     if (req.query.testId) filter.testId = String(req.query.testId);
     if (req.query.courseId) filter.courseId = String(req.query.courseId);
+
+    const cacheKey = req.query.testId ? `questions:test:${req.query.testId}:${req.query.courseId || ''}` : null;
+    if (cacheKey) {
+      const cached = getCache(cacheKey);
+      if (cached) return res.json(cached);
+    }
+
     const questions = await db.collection('questions').find(filter).sort({ orderIndex: 1, id: 1 }).toArray();
+    if (cacheKey) setCache(cacheKey, questions, 60);
     res.json(questions);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch questions' });
@@ -19,6 +34,7 @@ export const getAllQuestions = async (req, res) => {
 export const createQuestion = async (req, res) => {
   try {
     const result = await db.collection('questions').insertOne(req.body);
+    invalidateQuestionCaches();
     res.status(201).json({ _id: result.insertedId, ...req.body });
   } catch (error) {
     res.status(500).json({ error: 'Failed to create question' });
@@ -44,6 +60,7 @@ export const bulkUpdateQuestions = async (req, res) => {
         await db.collection('questions').updateOne(query, { $set: data });
       }
     }
+    invalidateQuestionCaches();
     res.json({ success: true, message: `Updated ${updates.length} questions` });
   } catch (error) {
     console.error('[Reorder] Error:', error);
@@ -131,6 +148,7 @@ export const updateQuestion = async (req, res) => {
     }
 
     if (mainResult.matchedCount > 0 || embeddedMatch) {
+      invalidateQuestionCaches();
       return res.json({
         success: true,
         message: `Question updated. Standalone: ${mainResult.matchedCount > 0}, Embedded: ${embeddedMatch}`
@@ -197,6 +215,7 @@ export const deleteQuestion = async (req, res) => {
     }
 
     console.log(`[Question Delete] Deleted ${mainResult.deletedCount} from global and removed from matching tests`);
+    invalidateQuestionCaches();
     res.json({ success: true, message: 'Question deleted successfully' });
   } catch (error) {
     console.error('[Question Delete] Error:', error);
@@ -207,6 +226,7 @@ export const deleteQuestion = async (req, res) => {
 export const deleteAllQuestions = async (req, res) => {
   try {
     const result = await db.collection('questions').deleteMany({});
+    invalidateQuestionCaches();
     res.json({ success: true, message: `Deleted ${result.deletedCount} questions` });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete all questions' });
@@ -226,6 +246,7 @@ export const deleteQuestionsByTest = async (req, res) => {
 
     const result = await db.collection('questions').deleteMany(filter);
     console.log(`[Delete By Test] Deleted ${result.deletedCount} questions for test ${testId}`);
+    invalidateQuestionCaches();
     res.json({ success: true, message: `Deleted ${result.deletedCount} questions for test` });
   } catch (error) {
     console.error('[Delete By Test] Error:', error);
@@ -298,6 +319,7 @@ export const bulkDeleteQuestions = async (req, res) => {
       console.warn('[Bulk Delete] Embedded cleanup warning:', pullErr.message);
     }
 
+    invalidateQuestionCaches();
     res.json({
       success: true,
       message: `Questions deleted successfully`,
@@ -315,6 +337,7 @@ export const bulkCreateQuestions = async (req, res) => {
     const { questions } = req.body;
     if (!Array.isArray(questions) || questions.length === 0) return res.status(400).json({ error: 'No questions provided' });
     const result = await db.collection('questions').insertMany(questions);
+    invalidateQuestionCaches();
     res.status(201).json({ success: true, inserted: result.insertedCount });
   } catch (error) {
     res.status(500).json({ error: 'Failed to bulk create questions' });
@@ -340,6 +363,7 @@ export const bulkExcelUpload = async (req, res) => {
     }));
     if (questions.length === 0) return res.status(400).json({ error: 'No valid question data found' });
     const result = await db.collection('questions').insertMany(questions);
+    invalidateQuestionCaches();
     res.status(201).json({ success: true, inserted: result.insertedCount });
   } catch (error) {
     res.status(500).json({ error: 'Failed to process Excel: ' + error.message });

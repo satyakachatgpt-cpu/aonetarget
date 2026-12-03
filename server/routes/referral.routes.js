@@ -23,7 +23,7 @@ const referralOwnerOrAdmin = (req, res, next) => {
 
 // Student Routes
 router.post('/referrals/generate', authMiddleware, referralOwnerOrAdmin, generateReferralCode);
-router.post('/referrals/apply', applyReferralCode);
+router.post('/referrals/apply', authMiddleware, applyReferralCode);
 router.get('/referrals/:studentId', authMiddleware, referralOwnerOrAdmin, getReferralStats);
 router.get('/referrals/:studentId/history', authMiddleware, referralOwnerOrAdmin, getReferralHistory);
 

@@ -77,7 +77,7 @@ export const createRazorpayOrder = async (req, res) => {
 
     let coupon = null;
     if (couponCode) {
-      coupon = await db.collection('coupons').findOne({ code: couponCode });
+      coupon = await db.collection('coupons').findOne({ code: couponCode, status: 'active' });
     }
 
     const breakdown = calculatePriceBreakdown(course, coupon);
@@ -97,7 +97,7 @@ export const createRazorpayOrder = async (req, res) => {
     const finalAmount = Math.max(0, breakdown.totalAmount - coinDiscount);
 
     if (finalAmount <= 0 && breakdown.totalAmount > 0) {
-       // Allow zero amount if coins cover it
+      // Allow zero amount if coins cover it
     } else if (finalAmount <= 0) {
       return res.status(400).json({ error: 'This course is free or discounted to zero, use manual enrollment' });
     }
@@ -282,6 +282,10 @@ export async function fulfillSuccessfulPayment({
   }
   const breakdown = calculatePriceBreakdown(course, coupon);
 
+  if (paymentData?.order_id && orderId && String(paymentData.order_id) !== String(orderId)) {
+    throw new Error('Payment order ID mismatch');
+  }
+
   const actualCourseId = (course.id || course._id?.toString() || courseId).toString();
   const actualAmount = paymentData?.amount ? (paymentData.amount / 100) : breakdown.totalAmount;
 
@@ -292,6 +296,11 @@ export async function fulfillSuccessfulPayment({
     coinDiscount = actualCoinsToUse / 10;
   }
   const expectedAmount = Math.max(0, breakdown.totalAmount - coinDiscount);
+
+  // Prevent course-swap / underpayment attacks (e.g. paying ₹1 for a ₹5000 course)
+  if (paymentData?.amount !== undefined && actualAmount + 0.5 < expectedAmount) {
+    throw new Error(`Payment amount mismatch: paid ₹${actualAmount}, expected ₹${expectedAmount}`);
+  }
 
   // 8. Resolve all enrollment IDs (Course, Related Batches, Linked Series, Child Tests)
   const directLinkedSeriesIds = (course.content?.testSeries || []).filter(id => id && typeof id === 'string');
@@ -361,14 +370,14 @@ export async function fulfillSuccessfulPayment({
     if (student) {
       await db.collection('students').updateOne(
         { _id: student._id },
-        { 
+        {
           $addToSet: { enrolledCourses: { $each: uniqueEnrollmentIds } },
           $set: { updatedAt: new Date() }
         }
       );
     }
     if (orderId) {
-      await db.collection('pendingOrders').deleteMany({ orderId }).catch(() => {});
+      await db.collection('pendingOrders').deleteMany({ orderId }).catch(() => { });
     }
     return { success: true, purchase: existingPurchase, alreadyProcessed: true };
   }
@@ -402,7 +411,7 @@ export async function fulfillSuccessfulPayment({
 
   // Clear pending orders
   if (orderId) {
-    await db.collection('pendingOrders').deleteMany({ orderId }).catch(() => {});
+    await db.collection('pendingOrders').deleteMany({ orderId }).catch(() => { });
   }
 
   // Increment coupon usage
@@ -416,7 +425,7 @@ export async function fulfillSuccessfulPayment({
   // 11. Multi-variant Course & Test Series Enrollment
   await db.collection('students').updateOne(
     { _id: student._id },
-    { 
+    {
       $addToSet: { enrolledCourses: { $each: uniqueEnrollmentIds } },
       $set: { updatedAt: new Date() }
     }
@@ -771,7 +780,7 @@ export const createPurchase = async (req, res) => {
     // 1. Admins can always create manual purchases (existing behavior).
     // 2. Students can only proceed if the server-side verified payable amount is ₹0.
     const isAdmin = req.admin || req.user?.isAdmin || req.user?.role === 'admin';
-    
+
     if (!(await canActForStudent(req, studentId, db))) {
       return res.status(403).json({ error: 'Forbidden' });
     }
@@ -800,7 +809,7 @@ export const createPurchase = async (req, res) => {
     // Resolve Coupon and Price Breakdown
     let coupon = null;
     if (couponCode) {
-      coupon = await db.collection('coupons').findOne({ code: couponCode });
+      coupon = await db.collection('coupons').findOne({ code: couponCode, status: 'active' });
     }
 
     const breakdown = calculatePriceBreakdown(course, coupon);
@@ -824,7 +833,7 @@ export const createPurchase = async (req, res) => {
       // If server says price > 0, the student MUST use Razorpay flow.
       if (finalPayableAmount > 0) {
         console.warn(`[SECURITY] Student ${studentId} attempted payment bypass for course ${courseId}. Verified price: ₹${finalPayableAmount}`);
-        return res.status(403).json({ 
+        return res.status(403).json({
           error: 'Paid checkout must be completed through the secure payment gateway.',
           code: 'PAYMENT_GATEWAY_REQUIRED'
         });
@@ -864,7 +873,7 @@ export const createPurchase = async (req, res) => {
 
     // Fulfillment logic (Full sync with verifyRazorpayPayment)
     const directLinkedSeriesIds = (course.content?.testSeries || []).filter(id => id && typeof id === 'string');
-    
+
     const batchVariants = await getRelatedCourseIds(course, actualCourseId);
 
     const [reverseSeriesColl, reverseSeriesTests] = await Promise.all([
@@ -907,7 +916,7 @@ export const createPurchase = async (req, res) => {
           if (t._id) allEnrollmentIds.push(String(t._id));
           if (t.id) allEnrollmentIds.push(String(t.id));
         });
-      } catch (e) {}
+      } catch (e) { }
     }
 
     if (Array.isArray(course.courses) && course.courses.length > 0) {
@@ -918,7 +927,7 @@ export const createPurchase = async (req, res) => {
 
     await db.collection('students').updateOne(
       { _id: student._id },
-      { 
+      {
         $addToSet: { enrolledCourses: { $each: uniqueEnrollmentIds } },
         $set: { updatedAt: new Date() }
       }
@@ -928,14 +937,14 @@ export const createPurchase = async (req, res) => {
     const maxCoinsAllowed = Math.floor((breakdown.totalAmount || 0) * 10);
     const coinsToDeduct = Math.min(coinsUsed || 0, maxCoinsAllowed);
     if (coinsToDeduct > 0 && finalPayableAmount === 0) {
-      await useCoinsForPurchase(studentId, coinsToDeduct).catch(() => {});
+      await useCoinsForPurchase(studentId, coinsToDeduct).catch(() => { });
     }
 
     // Referral Unlock (FIRST PURCHASE ONLY)
-    const previousPurchases = await db.collection('purchases').countDocuments({ 
-      studentId, 
+    const previousPurchases = await db.collection('purchases').countDocuments({
+      studentId,
       status: 'completed',
-      id: { $ne: purchase.id } 
+      id: { $ne: purchase.id }
     });
 
     if (previousPurchases === 0) {

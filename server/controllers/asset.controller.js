@@ -2,6 +2,7 @@ import { db } from '../config/db.js';
 import mongoose from 'mongoose';
 import { verifySignedUrl } from '../middleware/auth.js';
 import { fetchYouTubeDuration } from '../utils/helpers.js';
+import { clearCachePattern } from '../utils/memoryCache.js';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -63,6 +64,7 @@ export const createVideo = async (req, res) => {
     }
     
     const result = await db.collection('videos').insertOne(videoData);
+    clearCachePattern('course_videos:');
     res.status(201).json({ _id: result.insertedId, ...videoData });
   } catch (error) {
     console.error('Error creating video:', error);
@@ -90,6 +92,7 @@ export const updateVideo = async (req, res) => {
     const result = await db.collection('videos').updateOne(query, { $set: updateData });
     
     if (result.matchedCount === 0) return res.status(404).json({ error: 'Video not found' });
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Video updated' });
   } catch (error) {
     console.error('Error updating video:', error);
@@ -109,6 +112,7 @@ export const deleteVideo = async (req, res) => {
     
     const result = await db.collection('videos').deleteOne(query);
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Video not found' });
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: 'Video deleted' });
   } catch (error) {
     console.error('Error deleting video:', error);
@@ -121,6 +125,7 @@ export const deleteVideo = async (req, res) => {
 export const deleteAllVideosAdmin = async (req, res) => {
   try {
     const result = await db.collection('videos').deleteMany({});
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: `Deleted ${result.deletedCount} videos` });
   } catch (error) {
     console.error('Error deleting all videos:', error);
@@ -135,6 +140,7 @@ export const bulkCreateVideos = async (req, res) => {
       return res.status(400).json({ error: 'No videos provided' });
     }
     const result = await db.collection('videos').insertMany(videos);
+    clearCachePattern('course_videos:');
     res.status(201).json({ success: true, inserted: result.insertedCount });
   } catch (error) {
     console.error('Bulk create videos error:', error);
@@ -154,6 +160,7 @@ export const bulkUpdateVideos = async (req, res) => {
         updatedCount++;
       }
     }
+    clearCachePattern('course_videos:');
     res.json({ success: true, message: `Updated ${updatedCount} videos` });
   } catch (error) {
     console.error('Bulk update videos error:', error);

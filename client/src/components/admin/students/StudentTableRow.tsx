@@ -34,7 +34,10 @@ export const StudentTableRow: React.FC<StudentTableRowProps> = ({
     onDelete
 }) => {
     return (
-        <tr className="hover:bg-gray-50/30 transition-colors group border-b border-gray-100 last:border-none">
+        <tr
+            onClick={() => onView(student)}
+            className="hover:bg-blue-50/40 transition-colors group border-b border-gray-100 last:border-none cursor-pointer"
+        >
             <td className="px-6 py-5 text-[12px] font-medium text-gray-400">
                 {serialNumber}
             </td>
@@ -74,7 +77,7 @@ export const StudentTableRow: React.FC<StudentTableRowProps> = ({
             <td className="px-6 py-5 text-center">
                 <StudentPaymentBadge status={student.paymentStatus} />
             </td>
-            <td className="px-6 py-5 text-right overflow-visible">
+            <td className="px-6 py-5 text-right overflow-visible" onClick={(e) => e.stopPropagation()}>
                 <StudentActionMenu
                     student={student}
                     isOpen={activeMenuId === student.id}

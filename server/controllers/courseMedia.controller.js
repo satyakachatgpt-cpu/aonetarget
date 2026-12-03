@@ -3,7 +3,7 @@ import { db } from '../config/db.js';
 import { findCourse, getRelatedCourseIds, buildStudentPurchaseQuery } from '../services/course.service.js';
 import { normalizeId, fetchYouTubeDuration } from '../utils/helpers.js';
 import { syncLiveStream } from '../services/liveStream.service.js';
-import { getCache, setCache } from '../utils/memoryCache.js';
+import { getCache, setCache, clearCachePattern } from '../utils/memoryCache.js';
 
 const { ObjectId } = mongoose.Types;
 
@@ -110,6 +110,7 @@ export const createCourseNote = async (req, res) => {
     if (note.fileUrl && !note.url) note.url = note.fileUrl;
 
     const result = await db.collection('pdfs').insertOne(note);
+    clearCachePattern('course_notes:');
     res.status(201).json({ _id: result.insertedId, ...note });
   } catch (error) {
     res.status(500).json({ error: 'Failed to add note' });
@@ -150,6 +151,7 @@ export const updateCourseNote = async (req, res) => {
       );
     }
     if (result.matchedCount === 0) return res.status(404).json({ error: 'Note not found' });
+    clearCachePattern('course_notes:');
     res.json({ success: true, message: 'Note updated' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to update note' });
@@ -178,6 +180,7 @@ export const deleteCourseNote = async (req, res) => {
       result = await db.collection('notes').deleteOne(query);
     }
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Note not found' });
+    clearCachePattern('course_notes:');
     res.json({ success: true, message: 'Note deleted' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete note' });
@@ -252,6 +255,10 @@ export const getCourseVideos = async (req, res) => {
       return res.json([]);
     }
     // --- END ENROLLMENT CHECK ---
+
+    const videosCacheKey = `course_videos:${req.params.id}:${isAdmin ? 'admin' : 'student'}`;
+    const cachedVideos = getCache(videosCacheKey);
+    if (cachedVideos) return res.json(cachedVideos);
 
     const statusFilter = isAdmin ? { $ne: 'deleted' } : { $nin: ['inactive', 'deleted'] };
 
@@ -393,6 +400,7 @@ export const getCourseVideos = async (req, res) => {
       };
     });
 
+    setCache(videosCacheKey, mappedVideos, 30);
     res.json(mappedVideos);
 
   } catch (error) {
@@ -462,9 +470,11 @@ export const createCourseVideo = async (req, res) => {
 
     if (isLiveStream) {
       const syncResult = await syncLiveStream(null, video, 'create');
+      clearCachePattern('course_videos:');
       res.status(201).json({ _id: syncResult._id, ...video });
     } else {
       const result = await db.collection('videos').insertOne(video);
+      clearCachePattern('course_videos:');
       res.status(201).json({ _id: result.insertedId, ...video });
     }
   } catch (error) {
@@ -589,6 +599,7 @@ export const updateCourseVideo = async (req, res) => {
 
     if (isLiveStream) {
       await syncLiveStream(videoId, finalUpdate, 'update');
+      clearCachePattern('course_videos:');
       res.json({ success: true, message: 'Live stream updated and synced' });
     } else {
       const result = await db.collection('videos').updateOne(
@@ -596,6 +607,7 @@ export const updateCourseVideo = async (req, res) => {
         { $set: { ...finalUpdate, updatedAt: new Date().toISOString() } }
       );
       if (result.matchedCount === 0) return res.status(404).json({ error: 'Video not found' });
+      clearCachePattern('course_videos:');
       res.json({ success: true, message: 'Video updated' });
     }
   } catch (error) {
@@ -627,10 +639,12 @@ export const deleteCourseVideo = async (req, res) => {
 
     if (isLiveStream) {
       await syncLiveStream(videoId, null, 'delete');
+      clearCachePattern('course_videos:');
       res.json({ success: true, message: 'Live stream deleted across all collections' });
     } else {
       const result = await db.collection('videos').deleteOne(query);
       if (result.deletedCount === 0) return res.status(404).json({ error: 'Video not found' });
+      clearCachePattern('course_videos:');
       res.json({ success: true, message: 'Video deleted' });
     }
   } catch (error) {

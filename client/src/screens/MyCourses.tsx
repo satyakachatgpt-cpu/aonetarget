@@ -77,19 +77,6 @@ const MyCourses: React.FC = () => {
 
   useEffect(() => {
     init();
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        init();
-      }
-    };
-
-    window.addEventListener('focus', init);
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.removeEventListener('focus', init);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
   }, [location.pathname, init]);
 
   return (
