@@ -747,9 +747,8 @@ const Home: React.FC = () => {
   }, []);
 
   return (
-    <div className={`flex flex-col bg-surface-100 min-h-screen pb-4 overflow-x-hidden${isRestoringScroll ? ' opacity-0 pointer-events-none' : ''}`}>
-      <div className="animate-fade-in">
-        <header className="sticky top-0 z-40 shadow-lg" style={{ background: '#283593' }}>
+    <div className={`flex flex-col bg-surface-100 min-h-full pb-4${isRestoringScroll ? ' opacity-0 pointer-events-none' : ''}`}>
+      <header className="sticky top-0 z-40 shadow-lg" style={{ background: '#283593' }}>
         <div className="px-4 py-2 flex items-center justify-between gap-3 min-h-[64px]">
           {isSearching ? (
             <div className="flex-1 flex items-center gap-3 animate-slide-in-left">
@@ -817,6 +816,7 @@ const Home: React.FC = () => {
         </div>
       </header>
 
+      <div className="overflow-x-hidden animate-fade-in">
       <main className="px-4 py-3 space-y-4">
         <div
           ref={chipRef}

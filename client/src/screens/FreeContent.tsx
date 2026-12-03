@@ -197,7 +197,7 @@ const FreeContent: React.FC = () => {
         <div className="min-h-screen bg-surface-100 pb-24">
             <StudentSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} student={student} />
 
-            <header className="relative bg-gradient-to-br from-[#1A237E] via-[#283593] to-[#3949AB] text-white pt-6 pb-8 px-4 overflow-hidden rounded-b-[32px] shadow-2xl">
+            <header className="sticky top-0 z-40 bg-gradient-to-br from-[#1A237E] via-[#283593] to-[#3949AB] text-white pt-4 pb-5 px-4 overflow-hidden rounded-b-[28px] shadow-xl">
                 <div className="absolute top-0 right-0 w-80 h-80 bg-white/10 rounded-full -translate-y-1/2 translate-x-1/2 blur-3xl"></div>
                 <div className="absolute bottom-0 left-0 w-64 h-64 bg-accent/20 rounded-full translate-y-1/2 -translate-x-1/2 blur-2xl"></div>
 

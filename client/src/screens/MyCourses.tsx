@@ -83,7 +83,7 @@ const MyCourses: React.FC = () => {
     <div className="min-h-screen bg-gray-50 pb-20">
       <StudentSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} student={student} />
 
-      <header className="bg-gradient-to-r from-brandBlue to-[#1A237E] text-white pt-8 pb-6 px-4">
+      <header className="sticky top-0 z-40 bg-gradient-to-r from-brandBlue to-[#1A237E] text-white py-4 px-4 shadow-md">
         <div className="flex items-center gap-4">
           <button onClick={() => navigate(-1)} className="p-2 rounded-full hover:bg-white/20 active:scale-95 transition-all">
             <span className="material-symbols-rounded">arrow_back</span>

@@ -4,6 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { categoriesAPI, subcategoriesAPI, coursesAPI, subjectsAPI, testsAPI, testSeriesAPI, pdfsAPI, cachedFetch, apiCache, API_BASE_URL } from '../services/apiClient';
 import { getImageUrl, getPdfUrl } from '../lib/utils';
 import { useAuthStore } from '../store/authStore';
+import { setAppStatusBar, resolveColorFromGradient } from '../utils/statusBarTheme';
 
 interface Category {
   _id?: string;
@@ -528,7 +529,7 @@ export const SeriesDetailView: React.FC<{
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
-      <header className="relative bg-gradient-to-br from-primary-800 via-primary-600 to-primary-400 text-white pt-10 pb-8 px-4 overflow-hidden">
+      <header className="sticky top-0 z-40 bg-gradient-to-br from-primary-800 via-primary-600 to-primary-400 text-white pt-4 pb-6 px-4 overflow-hidden shadow-md">
         <div className="absolute top-0 right-0 w-40 h-40 bg-white/5 rounded-full -translate-y-1/2 translate-x-1/2"></div>
         <div className="absolute bottom-0 left-0 w-24 h-24 bg-white/5 rounded-full translate-y-1/2 -translate-x-1/2"></div>
         <div className="relative flex items-center gap-4">
@@ -835,7 +836,7 @@ const NeetIitJeePage: React.FC<{
 
   return (
     <div className="flex flex-col w-full min-h-screen bg-gray-50">
-      <header className="bg-gradient-to-br from-[#1A237E] to-[#303F9F] text-white pt-6 pb-10 px-4 rounded-b-[2rem] relative overflow-hidden">
+      <header className="sticky top-0 z-40 bg-gradient-to-br from-[#1A237E] to-[#303F9F] text-white pt-4 pb-6 px-4 rounded-b-[2rem] overflow-hidden shadow-md">
         <div className="absolute inset-0 opacity-10">
           <div className="absolute top-4 right-4 w-32 h-32 rounded-full bg-white/20"></div>
           <div className="absolute bottom-0 left-8 w-20 h-20 rounded-full bg-white/10"></div>
@@ -1173,7 +1174,7 @@ const GeneralClassPage: React.FC<{
 
   return (
     <div className="flex flex-col w-full min-h-screen bg-gray-50">
-      <header className="bg-gradient-to-br from-[#1A237E] to-[#303F9F] text-white pt-6 pb-12 px-4 rounded-b-[2rem] relative overflow-hidden">
+      <header className="sticky top-0 z-40 bg-gradient-to-br from-[#1A237E] to-[#303F9F] text-white pt-4 pb-6 px-4 rounded-b-[2rem] overflow-hidden shadow-md">
         <div className="absolute inset-0 opacity-10">
           <div className="absolute top-4 right-4 w-32 h-32 rounded-full bg-white/20"></div>
           <div className="absolute bottom-0 left-8 w-20 h-20 rounded-full bg-white/10"></div>
@@ -1386,7 +1387,7 @@ const DynamicCategoryPage: React.FC<{
   return (
     <div className="flex flex-col w-full min-h-screen bg-gray-50 pb-20">
       {/* Compact Clean Header */}
-      <header className={`bg-gradient-to-br ${headerGradient} text-white pt-4 pb-4 px-4 rounded-b-2xl shadow-sm relative overflow-hidden`}>
+      <header className={`sticky top-0 z-40 bg-gradient-to-br ${headerGradient} text-white pt-4 pb-4 px-4 rounded-b-2xl shadow-sm overflow-hidden`}>
         <div className="flex items-center gap-3 relative z-10">
           <button
             onClick={() => navigate(-1)}
@@ -1879,6 +1880,20 @@ const CategoryPage: React.FC = () => {
   const isGeneralId = categoryId?.toLowerCase().includes('general') || categoryId?.toLowerCase().includes('9') || categoryId?.toLowerCase().includes('10') || categoryId?.toLowerCase().includes('foundation');
 
   const hasGroups = parentGroups.length > 0;
+
+  useEffect(() => {
+    if (category) {
+      const isMock =
+        categoryId?.toLowerCase().includes('mock') ||
+        (category.title && category.title.toLowerCase().includes('mock')) ||
+        (category.id && category.id.toLowerCase().includes('mock'));
+      if (isMock || selectedSeries) {
+        setAppStatusBar('#1A237E', false);
+      } else {
+        setAppStatusBar(resolveColorFromGradient(category.gradient), false);
+      }
+    }
+  }, [category, categoryId, selectedSeries]);
 
   const handleSubClick = (sub: SubCategory) => {
     const activeCatId = category?.id || category?._id || categoryId;

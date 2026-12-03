@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { HashRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { Capacitor } from '@capacitor/core';
+import { setAppStatusBar } from './utils/statusBarTheme';
 import BottomNav from './components/BottomNav';
 import SplashScreen from './components/SplashScreen';
 import BackButtonHandler from './components/BackButtonHandler';
@@ -162,7 +163,21 @@ const MainLayout: React.FC<{ isLoggedIn: boolean; children: React.ReactNode }> =
     if (scrollRef.current) {
       scrollRef.current.scrollTo(0, 0);
     }
-  }, [location.pathname]);
+    if (currentPath === '/') {
+      setAppStatusBar('#283593', false);
+    } else if (
+      currentPath.startsWith('/course/') ||
+      currentPath.startsWith('/batches') ||
+      currentPath.startsWith('/all-news') ||
+      currentPath.startsWith('/news/') ||
+      currentPath.startsWith('/settings') ||
+      currentPath.startsWith('/notifications')
+    ) {
+      setAppStatusBar('#FFFFFF', true);
+    } else if (!currentPath.startsWith('/explore/')) {
+      setAppStatusBar('#1A237E', false);
+    }
+  }, [location.pathname, currentPath]);
 
   return (
     <div className="max-w-md mx-auto h-[100dvh] bg-white shadow-xl relative overflow-hidden flex flex-col w-full">
@@ -260,10 +275,18 @@ const StudentAuthModal: React.FC<{
 
 const App: React.FC = () => {
   useEffect(() => {
-    // Apply safe area fallback padding ONLY for native Android/iOS apps
-    // This prevents double-padding and ensures older phones get at least 24px space
     if (Capacitor.isNativePlatform()) {
-      document.body.style.paddingTop = 'max(env(safe-area-inset-top), 24px)';
+      if (Capacitor.getPlatform() === 'android') {
+        // Native WindowInsets in MainActivity reserve the status bar; keep body padding 0 to prevent white gap
+        document.body.style.paddingTop = '0px';
+        import('@capacitor/status-bar').then(({ StatusBar, Style }) => {
+          StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
+          StatusBar.setBackgroundColor({ color: '#283593' }).catch(() => {});
+          StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
+        }).catch(() => {});
+      } else {
+        document.body.style.paddingTop = 'max(env(safe-area-inset-top), 24px)';
+      }
 
       // Handle deep links (e.g. aonetarget://news/{id} or https://aonetarget.in/news/{id})
       import('@capacitor/app').then(({ App: CapApp }) => {

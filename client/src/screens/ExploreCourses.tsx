@@ -75,14 +75,8 @@ const ExploreCourses: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-surface-100 pb-24">
-      <header className="bg-gradient-to-br from-primary-800 via-primary-600 to-primary-500 text-white pt-6 pb-10 px-4 rounded-b-[2rem] relative overflow-clip transition-all duration-300">
-        <div className="absolute inset-0 opacity-10">
-          <div className="absolute -top-10 -right-10 w-40 h-40 bg-white rounded-full blur-3xl" />
-          <div className="absolute bottom-0 left-0 w-32 h-32 bg-white rounded-full blur-3xl" />
-        </div>
-
-        <div className="relative z-10">
-          <div className="flex items-center gap-3 mb-6">
+      <header className="sticky top-0 z-40 bg-gradient-to-r from-primary-800 via-primary-700 to-primary-600 text-white px-4 py-3.5 shadow-md">
+        <div className="flex items-center gap-3">
             {!isSearchOpen ? (
               <>
                 <button
@@ -135,7 +129,9 @@ const ExploreCourses: React.FC = () => {
               </div>
             )}
           </div>
+      </header>
 
+      <div className="bg-gradient-to-br from-primary-700 via-primary-600 to-primary-500 text-white pt-2 pb-6 px-4 rounded-b-[2rem] relative overflow-clip">
           <div className="flex gap-3 overflow-x-auto hide-scrollbar pb-1">
             {loading ? (
               [1, 2, 3, 4].map(i => (
@@ -166,8 +162,7 @@ const ExploreCourses: React.FC = () => {
               <div className="py-2 px-2 text-white/60 text-[10px] font-bold italic animate-fade-in">No categories found...</div>
             )}
           </div>
-        </div>
-      </header>
+      </div>
 
       <main className="px-5 mt-6 relative z-10 space-y-4">
         <div className="flex items-center gap-3 mb-6">

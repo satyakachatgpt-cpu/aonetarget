@@ -579,7 +579,7 @@ const MockTests: React.FC<MockTestsProps> = ({ categoryFilter, categoryTitle, on
     <div className="min-h-screen bg-surface-100 pb-20">
       <StudentSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} student={student} />
 
-      <header className="relative bg-gradient-to-br from-primary-800 via-primary-600 to-primary-400 text-white pt-10 pb-8 px-4 overflow-hidden">
+      <header className="sticky top-0 z-40 bg-gradient-to-br from-primary-800 via-primary-600 to-primary-400 text-white pt-4 pb-5 px-4 overflow-hidden shadow-md">
         <div className="absolute top-0 right-0 w-40 h-40 bg-white/5 rounded-full -translate-y-1/2 translate-x-1/2"></div>
         <div className="absolute bottom-0 left-0 w-24 h-24 bg-white/5 rounded-full translate-y-1/2 -translate-x-1/2"></div>
         <div className="relative flex items-center gap-4">

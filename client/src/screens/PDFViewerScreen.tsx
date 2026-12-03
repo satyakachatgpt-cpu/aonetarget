@@ -581,9 +581,9 @@ const PDFViewerScreen: React.FC = () => {
       <div
         className="bg-zinc-900/95 backdrop-blur-md px-3 sm:px-4 pb-2.5 md:py-3 flex items-center justify-between border-b border-white/10 shadow-lg z-[130] shrink-0 text-white"
         style={{
-          paddingTop: Capacitor.isNativePlatform()
+          paddingTop: Capacitor.getPlatform() === 'ios'
             ? 'max(env(safe-area-inset-top, 0px), 38px)'
-            : 'max(env(safe-area-inset-top, 0px), 16px)',
+            : 'max(env(safe-area-inset-top, 0px), 12px)',
         }}
       >
         <button
