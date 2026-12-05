@@ -77,91 +77,91 @@ const ExploreCourses: React.FC = () => {
     <div className="min-h-screen bg-surface-100 pb-24">
       <header className="sticky top-0 z-40 bg-gradient-to-r from-primary-800 via-primary-700 to-primary-600 text-white px-4 py-3.5 shadow-md">
         <div className="flex items-center gap-3">
-            {!isSearchOpen ? (
-              <>
-                <button
-                  onClick={() => navigate(-1)}
-                  className="w-10 h-10 rounded-full glass-dark flex items-center justify-center active:scale-[0.97] transition-all duration-200"
-                >
-                  <span className="material-symbols-rounded text-xl">arrow_back</span>
-                </button>
-                <div className="flex-1 animate-fade-in">
-                  <h1 className="text-xl font-extrabold tracking-tight">Explore Courses</h1>
-                  <p className="text-white/60 text-xs mt-0.5 font-medium">Choose your learning path</p>
-                </div>
-                <button
-                  onClick={() => setIsSearchOpen(true)}
-                  className="w-10 h-10 rounded-full glass-dark flex items-center justify-center active:scale-[0.97] transition-all duration-200"
-                >
-                  <span className="material-symbols-rounded text-xl">search</span>
-                </button>
-              </>
-            ) : (
-              <div className="flex-1 flex items-center gap-2 animate-slide-in-right">
-                <div className="flex-1 relative">
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    placeholder="Search courses..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full h-11 bg-white/20 backdrop-blur-md border border-white/30 rounded-2xl px-11 py-2 text-sm font-bold placeholder:text-white/50 outline-none focus:ring-2 focus:ring-white/20 transition-all text-white"
-                  />
-                  <span className="material-symbols-rounded absolute left-3.5 top-1/2 -translate-y-1/2 text-white/60 text-xl">search</span>
-                  {searchQuery && (
-                    <button
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/10"
-                    >
-                      <span className="material-symbols-rounded text-sm text-white/60">close</span>
-                    </button>
-                  )}
-                </div>
-                <button
-                  onClick={() => {
-                    setIsSearchOpen(false);
-                    setSearchQuery('');
-                  }}
-                  className="px-3 h-11 rounded-2xl glass-dark text-xs font-black uppercase tracking-widest active:scale-[0.97] transition-all"
-                >
-                  Cancel
-                </button>
+          {!isSearchOpen ? (
+            <>
+              <button
+                onClick={() => navigate(-1)}
+                className="w-10 h-10 rounded-full glass-dark flex items-center justify-center active:scale-[0.97] transition-all duration-200"
+              >
+                <span className="material-symbols-rounded text-xl">arrow_back</span>
+              </button>
+              <div className="flex-1 animate-fade-in">
+                <h1 className="text-xl font-extrabold tracking-tight">Explore Courses</h1>
+                <p className="text-white/60 text-xs mt-0.5 font-medium">Choose your learning path</p>
               </div>
-            )}
-          </div>
+              <button
+                onClick={() => setIsSearchOpen(true)}
+                className="w-10 h-10 rounded-full glass-dark flex items-center justify-center active:scale-[0.97] transition-all duration-200"
+              >
+                <span className="material-symbols-rounded text-xl">search</span>
+              </button>
+            </>
+          ) : (
+            <div className="flex-1 flex items-center gap-2 animate-slide-in-right">
+              <div className="flex-1 relative">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Search courses..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full h-11 bg-white/20 backdrop-blur-md border border-white/30 rounded-2xl px-11 py-2 text-sm font-bold placeholder:text-white/50 outline-none focus:ring-2 focus:ring-white/20 transition-all text-white"
+                />
+                <span className="material-symbols-rounded absolute left-3.5 top-1/2 -translate-y-1/2 text-white/60 text-xl">search</span>
+                {searchQuery && (
+                  <button
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/10"
+                  >
+                    <span className="material-symbols-rounded text-sm text-white/60">close</span>
+                  </button>
+                )}
+              </div>
+              <button
+                onClick={() => {
+                  setIsSearchOpen(false);
+                  setSearchQuery('');
+                }}
+                className="px-3 h-11 rounded-2xl glass-dark text-xs font-black uppercase tracking-widest active:scale-[0.97] transition-all"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
       </header>
 
       <div className="bg-gradient-to-br from-primary-700 via-primary-600 to-primary-500 text-white pt-2 pb-6 px-4 rounded-b-[2rem] relative overflow-clip">
-          <div className="flex gap-3 overflow-x-auto hide-scrollbar pb-1">
-            {loading ? (
-              [1, 2, 3, 4].map(i => (
-                <div key={i} className="flex flex-col items-center gap-2 min-w-[72px]">
-                  <div className="w-14 h-14 rounded-2xl skeleton opacity-20" />
-                  <div className="w-10 h-2 rounded-full skeleton opacity-20" />
+        <div className="flex gap-3 overflow-x-auto hide-scrollbar pb-1">
+          {loading ? (
+            [1, 2, 3, 4].map(i => (
+              <div key={i} className="flex flex-col items-center gap-2 min-w-[72px]">
+                <div className="w-14 h-14 rounded-2xl skeleton opacity-20" />
+                <div className="w-10 h-2 rounded-full skeleton opacity-20" />
+              </div>
+            ))
+          ) : (
+            (searchQuery ? filteredCategories : categories).slice(0, 4).map((cat, i) => (
+              <button
+                key={cat.id || cat._id || i}
+                onClick={() => {
+                  const catTargetId = cat.id || cat._id || (cat.title ? encodeURIComponent(cat.title.toLowerCase().replace(/\s+/g, '-')) : '');
+                  navigate(`/explore/${catTargetId}`);
+                }}
+                className="flex flex-col items-center gap-2 min-w-[72px] animate-fade-in-up active:scale-[0.97] transition-all duration-200"
+                style={{ animationDelay: `${i * 80}ms` }}
+              >
+                <div className="w-14 h-14 glass rounded-2xl flex items-center justify-center hover:bg-white/30 transition-all duration-200 shadow-glass">
+                  <span className="material-symbols-rounded text-2xl text-white">{cat.icon}</span>
                 </div>
-              ))
-            ) : (
-              (searchQuery ? filteredCategories : categories).slice(0, 4).map((cat, i) => (
-                <button
-                  key={cat.id || cat._id || i}
-                  onClick={() => {
-                    const catTargetId = cat.id || cat._id || (cat.title ? encodeURIComponent(cat.title.toLowerCase().replace(/\s+/g, '-')) : '');
-                    navigate(`/explore/${catTargetId}`);
-                  }}
-                  className="flex flex-col items-center gap-2 min-w-[72px] animate-fade-in-up active:scale-[0.97] transition-all duration-200"
-                  style={{ animationDelay: `${i * 80}ms` }}
-                >
-                  <div className="w-14 h-14 glass rounded-2xl flex items-center justify-center hover:bg-white/30 transition-all duration-200 shadow-glass">
-                    <span className="material-symbols-rounded text-2xl text-white">{cat.icon}</span>
-                  </div>
-                  <span className="text-[10px] font-bold text-white/90">{cat.title}</span>
-                </button>
-              ))
-            )}
-            {!loading && searchQuery && filteredCategories.length === 0 && (
-              <div className="py-2 px-2 text-white/60 text-[10px] font-bold italic animate-fade-in">No categories found...</div>
-            )}
-          </div>
+                <span className="text-[10px] font-bold text-white/90">{cat.title}</span>
+              </button>
+            ))
+          )}
+          {!loading && searchQuery && filteredCategories.length === 0 && (
+            <div className="py-2 px-2 text-white/60 text-[10px] font-bold italic animate-fade-in">No categories found...</div>
+          )}
+        </div>
       </div>
 
       <main className="px-5 mt-6 relative z-10 space-y-4">
@@ -183,9 +183,9 @@ const ExploreCourses: React.FC = () => {
             <button
               key={cat.id || cat._id || i}
               onClick={() => {
-                    const catTargetId = cat.id || cat._id || (cat.title ? encodeURIComponent(cat.title.toLowerCase().replace(/\s+/g, '-')) : '');
-                    navigate(`/explore/${catTargetId}`);
-                  }}
+                const catTargetId = cat.id || cat._id || (cat.title ? encodeURIComponent(cat.title.toLowerCase().replace(/\s+/g, '-')) : '');
+                navigate(`/explore/${catTargetId}`);
+              }}
               className="w-full card-premium p-4 flex items-center gap-4 active:scale-[0.97] transition-all duration-200 text-left animate-fade-in-up group"
               style={{ animationDelay: `${i * 60}ms` }}
             >
@@ -237,7 +237,7 @@ const ExploreCourses: React.FC = () => {
               <div className="flex-1">
                 <p className="text-sm font-bold text-amber-800">Not sure which course to pick?</p>
                 <p className="text-xs text-amber-600/80 mt-1 leading-relaxed">Contact us for free career counselling and expert guidance!</p>
-                <button 
+                <button
                   onClick={() => setIsModalOpen(true)}
                   className="mt-3 text-xs font-bold text-amber-700 bg-amber-200/60 px-4 py-2 rounded-xl active:scale-[0.97] transition-all duration-200 flex items-center gap-1.5 hover:bg-amber-200"
                 >
@@ -265,9 +265,9 @@ const ExploreCourses: React.FC = () => {
       />
 
       {toast && (
-        <div className={`fixed bottom-24 left-1/2 -translate-x-1/2 z-[200] px-6 py-3 rounded-2xl shadow-2xl animate-slide-in-bottom flex items-center gap-3 border backdrop-blur-md ${toast.type === 'success' ? 'bg-green-500/90 border-green-400 text-white' : 'bg-red-500/90 border-red-400 text-white'}`}>
-          <span className="material-symbols-rounded text-xl">{toast.type === 'success' ? 'check_circle' : 'error'}</span>
-          <span className="text-xs font-bold whitespace-nowrap">{toast.msg}</span>
+        <div className={`fixed top-6 left-1/2 -translate-x-1/2 z-[200] max-w-[92vw] px-5 py-3 rounded-2xl shadow-2xl animate-fade-in flex items-center gap-3 border backdrop-blur-md ${toast.type === 'success' ? 'bg-green-500/95 border-green-400 text-white' : 'bg-red-500/95 border-red-400 text-white'}`}>
+          <span className="material-symbols-rounded text-xl shrink-0">{toast.type === 'success' ? 'check_circle' : 'error'}</span>
+          <span className="text-xs font-bold">{toast.msg}</span>
         </div>
       )}
     </div>

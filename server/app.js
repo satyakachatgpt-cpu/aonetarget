@@ -65,13 +65,13 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.tailwindcss.com", "https://checkout.razorpay.com", "https://www.youtube.com", "https://s.ytimg.com", "https://static.cloudflareinsights.com"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.tailwindcss.com", "https://cdn.ckeditor.com", "https://checkout.razorpay.com", "https://www.youtube.com", "https://s.ytimg.com", "https://static.cloudflareinsights.com"],
         scriptSrcAttr: ["'unsafe-inline'"],
-        styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-        imgSrc: ["'self'", "data:", "https://res.cloudinary.com", "https://img.youtube.com", "https://i.ytimg.com", "https://files.aonetarget.in", "https://cdn-icons-png.flaticon.com", "https://www.freeiconspng.com", "https://picsum.photos"],
-        frameSrc: ["https://www.youtube.com", "https://checkout.razorpay.com", "https://api.razorpay.com", "https://files.aonetarget.in"],
-        connectSrc: ["'self'", "https://api.razorpay.com", "https://files.aonetarget.in", "https://cloudflareinsights.com"],
-        fontSrc: ["'self'", "https://fonts.gstatic.com"],
+        styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdn.ckeditor.com"],
+        imgSrc: ["'self'", "data:", "blob:", "https://res.cloudinary.com", "https://img.youtube.com", "https://i.ytimg.com", "https://files.aonetarget.in", "https://cdn-icons-png.flaticon.com", "https://www.freeiconspng.com", "https://picsum.photos", "https://cdn.ckeditor.com"],
+        frameSrc: ["'self'", "https://www.youtube.com", "https://checkout.razorpay.com", "https://api.razorpay.com", "https://files.aonetarget.in", "https://cdn.ckeditor.com"],
+        connectSrc: ["'self'", "https://api.razorpay.com", "https://files.aonetarget.in", "https://cloudflareinsights.com", "https://cdn.ckeditor.com"],
+        fontSrc: ["'self'", "data:", "https://fonts.gstatic.com", "https://cdn.ckeditor.com", "https://cdn.jsdelivr.net"],
       },
     },
     crossOriginEmbedderPolicy: false, // Keeping this false to prevent blocking cross-origin resources like Cloudinary/YouTube

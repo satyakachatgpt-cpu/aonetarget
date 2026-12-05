@@ -200,9 +200,7 @@ const NewsArticle: React.FC = () => {
         newsTitle: news?.title || 'News Reader',
         source: 'news_read_more'
       });
-    } catch (err: any) {
-      console.error('Failed to submit news lead to server:', err);
-    } finally {
+
       // Mark as submitted locally so future clicks go directly to app
       if (typeof window !== 'undefined') {
         localStorage.setItem('aone_news_lead_submitted', 'true');
@@ -210,11 +208,15 @@ const NewsArticle: React.FC = () => {
         localStorage.setItem('aone_lead_phone', cleanPhone);
       }
       setIsUnlocked(true);
-      setSubmitting(false);
       setShowLeadModal(false);
 
       // Direct to App / Play Store
       openPlayStoreForNews(newsId);
+    } catch (err: any) {
+      console.error('Failed to submit news lead to server:', err);
+      setFormError(err?.message || 'Failed to submit details. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
   };
 

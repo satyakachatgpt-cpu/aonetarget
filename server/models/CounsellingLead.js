@@ -45,5 +45,8 @@ const counsellingLeadSchema = new mongoose.Schema({
     timestamps: true
 });
 
+counsellingLeadSchema.index({ phone: 1 });
+counsellingLeadSchema.index({ email: 1 }, { sparse: true });
+
 const CounsellingLead = mongoose.model('CounsellingLead', counsellingLeadSchema);
 export default CounsellingLead;

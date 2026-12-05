@@ -124,7 +124,15 @@ const CounsellingModal: React.FC<Props> = ({ isOpen, onClose, student, showToast
     });
 
     if (Object.keys(validationErrors).length > 0) {
-      showToast('Please fix the errors in the form', 'error');
+      const hasMissingRequired =
+        !formData.name.trim() ||
+        !formData.phone.trim() ||
+        !formData.interestedCategory ||
+        !formData.message.trim();
+      showToast(
+        hasMissingRequired ? 'Please fill in all required fields' : Object.values(validationErrors)[0],
+        'error'
+      );
       return;
     }
 
@@ -141,7 +149,21 @@ const CounsellingModal: React.FC<Props> = ({ isOpen, onClose, student, showToast
       showToast('Request sent successfully. Our team will contact you soon.', 'success');
       onClose();
     } catch (error: any) {
-      showToast(error.message || 'Failed to submit request', 'error');
+      const msg = error?.message || 'Failed to submit request';
+      const lower = msg.toLowerCase();
+      if (lower.includes('mobile number') || lower.includes('email')) {
+        setErrors(prev => ({
+          ...prev,
+          ...(lower.includes('mobile number') ? { phone: msg } : {}),
+          ...(lower.includes('email') ? { email: msg } : {})
+        }));
+        setTouched(prev => ({
+          ...prev,
+          ...(lower.includes('mobile number') ? { phone: true } : {}),
+          ...(lower.includes('email') ? { email: true } : {})
+        }));
+      }
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }

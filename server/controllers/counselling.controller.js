@@ -1,6 +1,32 @@
 import mongoose from 'mongoose';
 import CounsellingLead from '../models/CounsellingLead.js';
 
+async function findDuplicateLeadMessage(phone, email) {
+    const conditions = [{ phone }];
+    if (email) conditions.push({ email });
+
+    const matches = await CounsellingLead.find({ $or: conditions })
+        .select('phone email')
+        .limit(5)
+        .lean();
+
+    if (!matches.length) return null;
+
+    const phoneExists = matches.some((m) => m.phone === phone);
+    const emailExists = Boolean(email) && matches.some((m) => m.email === email);
+
+    if (phoneExists && emailExists) {
+        return 'This mobile number and email ID already exist.';
+    }
+    if (phoneExists) {
+        return 'This mobile number already exists.';
+    }
+    if (emailExists) {
+        return 'This email ID already exists.';
+    }
+    return null;
+}
+
 export const submitCounsellingLead = async (req, res) => {
     try {
         let { name, phone, email, interestedCategory, message, studentId } = req.body;
@@ -59,6 +85,11 @@ export const submitCounsellingLead = async (req, res) => {
             return res.status(400).json({ error: 'Message is too long (max 500 characters)' });
         }
 
+        const duplicateError = await findDuplicateLeadMessage(cleanedPhone, email);
+        if (duplicateError) {
+            return res.status(409).json({ error: duplicateError });
+        }
+
         const newLead = new CounsellingLead({
             name,
             phone: cleanedPhone,
@@ -104,6 +135,11 @@ export const submitNewsLead = async (req, res) => {
             if (email.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
                 return res.status(400).json({ error: 'Please enter a valid email address' });
             }
+        }
+
+        const duplicateError = await findDuplicateLeadMessage(rawPhone, email);
+        if (duplicateError) {
+            return res.status(409).json({ error: duplicateError });
         }
 
         const newLead = new CounsellingLead({
